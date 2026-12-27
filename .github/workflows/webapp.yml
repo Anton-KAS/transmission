@@ -9,6 +9,7 @@ on:
   pull_request:
     branches:
       - 'main'
+      - 'release/custom'
     paths-ignore:
       - 'docs/**'
       - '.github/**'
