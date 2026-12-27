@@ -17,7 +17,9 @@ unprivileged user with networking disabled. No signing or publishing is done.
 The base images are pinned. Ubuntu package repositories can change. Keep the
 builder image identified in the manifest for repeated builds. Set
 `NOBLE_BUILDER` to that local image ID to skip network preparation entirely. Checksums detect
-corruption and do not authenticate the publisher.
+corruption and do not authenticate the publisher. Compare the package and
+archive hashes across builds. The buildinfo file records the build date and
+parallelism, so its digest and dependent checksums can vary.
 
 The three packages share a Debian version. The standalone Web archive and
 source archive use the release tag. The manifest includes the source commits,
@@ -32,6 +34,12 @@ any service overrides before upgrading. Run the simulation first from the
 verified artifact directory. Stop if APT proposes unrelated changes. Desktop
 packages including Qt and GTK may require another exact version of common.
 This package set targets headless installations.
+
+Before upgrading, check that /var/lib/transmission-daemon/downloads is a real
+directory or mount point. The installer refuses to change permissions through
+a symlink, even with a statoverride. If the directory is a symlink, migrate to
+a bind mount or set download-dir to the actual destination before upgrading
+and restore a regular directory at the original path.
 
 ```sh
 sudo apt-get -s --no-remove install ./*.deb
