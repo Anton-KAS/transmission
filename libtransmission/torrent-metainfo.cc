@@ -65,6 +65,10 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
     using BasicHandler = transmission::benc::BasicHandler<MaxBencDepth>;
 
     tr_torrent_metainfo& tm_;
+    bool const layout_only_;
+    size_t path_bytes_ = 0;
+    static constexpr size_t MaxLayoutBytes = 4U * 1024U * 1024U;
+    static constexpr size_t MaxLayoutFiles = 16384U;
     uint32_t piece_size_ = {};
     int64_t length_ = 0;
     std::string encoding_ = "UTF-8";
@@ -83,8 +87,9 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
     };
     State state_ = State::UsePath;
 
-    explicit MetainfoHandler(tr_torrent_metainfo& tm)
+    MetainfoHandler(tr_torrent_metainfo& tm, bool layout_only)
         : tm_{ tm }
+        , layout_only_{ layout_only }
     {
     }
 
@@ -112,6 +117,10 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
         }
         else if (pathIs(InfoKey))
         {
+            if (layout_only_ && !info_dict_begin_.empty())
+            {
+                return false;
+            }
             info_dict_begin_ = context.raw();
             tm_.info_dict_offset_ = context.tokenSpan().first;
         }
@@ -269,7 +278,7 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
             unhandled = true;
         }
 
-        if (unhandled)
+        if (unhandled && !layout_only_)
         {
             tr_logAddWarn(fmt::format("unexpected: path '{}', int '{}'", path(), value));
         }
@@ -279,6 +288,10 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
 
     bool String(std::string_view value, Context const& context) override
     {
+        if (layout_only_ && !pathStartsWith(InfoKey))
+        {
+            return true;
+        }
         auto const curdepth = depth();
         auto const current_key = currentKey();
         auto unhandled = false;
@@ -447,7 +460,7 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
             unhandled = true;
         }
 
-        if (unhandled)
+        if (unhandled && !layout_only_)
         {
             tr_logAddWarn(fmt::format("unexpected: path '{}', str '{}'", path(), value));
         }
@@ -467,6 +480,12 @@ private:
         }
         else
         {
+            if (layout_only_ &&
+                (file_length_ < 0 || tm_.file_count() >= MaxLayoutFiles || file_subpath_.size() > MaxLayoutBytes - path_bytes_))
+            {
+                return false;
+            }
+            path_bytes_ += file_subpath_.size();
             tm_.files_.add(file_subpath_, file_length_);
         }
 
@@ -507,6 +526,11 @@ private:
         tr_torrent_files::sanitize_subpath(tm_.name_, root);
         if (!std::empty(root))
         {
+            // The input encodes the root once, but it is copied into every path.
+            if (layout_only_ && tm_.file_count() != 0 && root.size() + 1 > (MaxLayoutBytes - path_bytes_) / tm_.file_count())
+            {
+                return false;
+            }
             tm_.files_.insert_subpath_prefix(root);
         }
 
@@ -552,7 +576,7 @@ private:
                 return false;
             }
 
-            if (piece_size_ == 0U)
+            if (piece_size_ == 0U || (layout_only_ && piece_size_ < tr_block_info::BlockSize))
             {
                 if (!context.error)
                 {
@@ -673,12 +697,22 @@ struct InfoDictOffsetHandler final : public transmission::benc::BasicHandler<Max
 
 bool tr_torrent_metainfo::parse_benc(std::string_view benc, tr_error* error)
 {
+    return parse_impl(benc, error, false);
+}
+
+bool tr_torrent_metainfo::parse_update_layout(std::string_view benc)
+{
+    return parse_impl(benc, nullptr, true);
+}
+
+bool tr_torrent_metainfo::parse_impl(std::string_view benc, tr_error* error, bool layout_only)
+{
     // Reset the object to avoid accidentally failing checks
     // because of the old data
     *this = tr_torrent_metainfo{};
 
     auto stack = transmission::benc::ParserStack<MaxBencDepth>{};
-    auto handler = MetainfoHandler{ *this };
+    auto handler = MetainfoHandler{ *this, layout_only };
 
     auto local_error = tr_error{};
     if (error == nullptr)
@@ -694,7 +728,7 @@ bool tr_torrent_metainfo::parse_benc(std::string_view benc, tr_error* error)
         error->set(EINVAL, "invalid metainfo");
     }
 
-    if (*error)
+    if (*error && !layout_only)
     {
         tr_logAddError(fmt::format("{} ({})", error->message(), error->code()));
     }

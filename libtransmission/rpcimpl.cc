@@ -38,6 +38,7 @@
 #include "libtransmission/rpcimpl.h"
 #include "libtransmission/session.h"
 #include "libtransmission/torrent-ctor.h"
+#include "libtransmission/torrent-update.h"
 #include "libtransmission/torrent.h"
 #include "libtransmission/tr-assert.h"
 #include "libtransmission/tr-strbuf.h"
@@ -1656,6 +1657,62 @@ void blocklistUpdate(tr_session* session, tr_variant::Map const& /*args_in*/, st
 
 // ---
 
+[[nodiscard]] std::pair<JsonRpc::Error::Code, std::string> torrentUpdatePreview(
+    tr_session* session,
+    tr_variant::Map const& args_in,
+    tr_variant::Map& args_out)
+{
+    using namespace JsonRpc;
+    using Status = libtransmission::TorrentUpdate::Status;
+
+    auto const hash = tr_sha1_from_string(args_in.value_if<std::string_view>(TR_KEY_hash_string).value_or(""sv));
+    auto const encoded = args_in.value_if<std::string_view>(TR_KEY_metainfo);
+    auto const* tor = hash ? session->torrents().get(*hash) : nullptr;
+    if (tor == nullptr || !encoded || encoded->empty() || encoded->size() > 8U * 1024U * 1024U)
+    {
+        return { Error::INVALID_PARAMS, "Expected an installed hash and up to 8 MiB of base64 metainfo"s };
+    }
+
+    auto candidate = tr_torrent_metainfo{};
+    if (!candidate.parse_update_layout(tr_base64_decode(*encoded)))
+    {
+        return { Error::CORRUPT_TORRENT, {} };
+    }
+
+    auto const plan = libtransmission::compare_torrents(tor->metainfo(), candidate);
+    auto status = "unsupported"sv;
+    switch (plan.status)
+    {
+    case Status::Unsupported:
+        break;
+    case Status::Unchanged:
+        status = "unchanged"sv;
+        break;
+    case Status::Incompatible:
+        status = "manual_review"sv;
+        break;
+    case Status::AdditionalFiles:
+        status = "additional_files"sv;
+        break;
+    }
+
+    auto added = tr_variant::Vector{};
+    for (tr_file_index_t i = 0; i < plan.original.size(); ++i)
+    {
+        if (!plan.original[i])
+        {
+            added.emplace_back(candidate.file_subpath(i));
+        }
+    }
+
+    args_out.try_emplace(TR_KEY_hash_string, candidate.info_hash_string().sv());
+    args_out.try_emplace(TR_KEY_status, status);
+    args_out.try_emplace(TR_KEY_files_added, std::move(added));
+    args_out.try_emplace(TR_KEY_size_bytes, plan.added_bytes);
+    args_out.try_emplace(TR_KEY_mixed_piece_count, plan.mixed_pieces.size());
+    return { Error::SUCCESS, {} };
+}
+
 void add_torrent_impl(struct tr_rpc_idle_data* data, tr_ctor& ctor)
 {
     using namespace JsonRpc;
@@ -2789,7 +2846,7 @@ using SessionAccessors = std::pair<SessionGetter, SessionSetter>;
 
 using SyncHandler = std::pair<JsonRpc::Error::Code, std::string> (*)(tr_session*, tr_variant::Map const&, tr_variant::Map&);
 
-auto const sync_handlers = small::max_size_map<tr_quark, std::pair<SyncHandler, bool /*has_side_effects*/>, 20U>{ {
+auto const sync_handlers = small::max_size_map<tr_quark, std::pair<SyncHandler, bool /*has_side_effects*/>, 21U>{ {
     { TR_KEY_free_space, { freeSpace, false } },
     { TR_KEY_group_get, { groupGet, false } },
     { TR_KEY_group_set, { groupSet, true } },
@@ -2809,6 +2866,7 @@ auto const sync_handlers = small::max_size_map<tr_quark, std::pair<SyncHandler, 
     { TR_KEY_torrent_start, { torrentStart, true } },
     { TR_KEY_torrent_start_now, { torrentStartNow, true } },
     { TR_KEY_torrent_stop, { torrentStop, true } },
+    { TR_KEY_torrent_update_preview, { torrentUpdatePreview, false } },
     { TR_KEY_torrent_verify, { torrentVerify, true } },
 } };
 

@@ -556,6 +556,35 @@ Request parameters:
 
 Response parameters: `path`, `name`, and `id`, holding the torrent ID integer
 
+### 3.8 Previewing an updated torrent (fork extension)
+
+`torrent_update_preview` compares a local torrent with a proposed update.
+Send `hash_string` (the installed torrent's 40-digit hexadecimal infohash)
+and `metainfo` (the candidate .torrent encoded in base64, up to 8 MiB encoded).
+No URL is fetched. This call does not start, stop, add or remove torrents,
+run scripts, open payload files or register subscriptions.
+
+| Result field | Type | Meaning |
+|:--|:--|:--|
+| `hash_string` | string | Candidate infohash |
+| `status` | string | `unchanged`, `unsupported`, `manual_review` or `additional_files` |
+| `files_added` | array of strings | New relative paths in candidate order |
+| `size_bytes` | number | Total length of the new files |
+| `mixed_piece_count` | number | Pieces containing both retained and new bytes |
+
+Only `additional_files` populates the last three fields. Other statuses return
+an empty list and zero counts. The comparison requires v1 metadata, matching
+root name and privacy, unique paths, unchanged lengths for every retained path,
+and at least one new nonempty file. A different file order is allowed.
+Changes without growth or with missing paths require manual review.
+
+Preview accepts up to 16,384 files and 4 MiB of expanded file paths.
+Path comparison is bytewise after Transmission path sanitization. It does
+not account for case folding, Unicode normalization or symlinks on disk.
+Even when all lengths match, the candidate can
+change the content of existing files. Clients must independently validate
+the source, filesystem and piece data before considering replacement.
+
 ## 4  Session requests
 ### 4.1 Session parameters
 | Key | Value Type | Description

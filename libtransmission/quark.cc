@@ -336,6 +336,7 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "metadata_size"sv, // BEP0009; BT protocol
     "metainfo"sv, // rpc
     "method"sv, // json-rpc
+    "mixed_piece_count"sv, // rpc
     "move"sv, // rpc
     "msg_type"sv, // BT protocol
     "mtimes"sv, // .resume
@@ -670,6 +671,7 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "torrent_start"sv, // rpc
     "torrent_start_now"sv, // rpc
     "torrent_stop"sv, // rpc
+    "torrent_update_preview"sv, // rpc
     "torrent_verify"sv, // rpc
     "torrents"sv, // rpc
     "totalSize"sv, // rpc

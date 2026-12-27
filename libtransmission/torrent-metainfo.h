@@ -30,6 +30,10 @@ public:
 
     bool parse_benc(std::string_view benc, tr_error* error = nullptr);
 
+    // Parse only the layout for a read-only comparison. Discards tracker and
+    // webseed data and bounds expanded paths. Never use to add a torrent.
+    bool parse_update_layout(std::string_view benc);
+
     // Helper function wrapper around parseBenc().
     // If you're looping through several files, passing in a non-nullptr
     // `contents` can reduce the number of memory allocations needed to
@@ -200,7 +204,7 @@ public:
 
 private:
     friend struct MetainfoHandler;
-    static bool parse_impl(tr_torrent_metainfo& setme, std::string_view benc, tr_error* error);
+    bool parse_impl(std::string_view benc, tr_error* error, bool layout_only);
     static std::string fix_webseed_url(tr_torrent_metainfo const& tm, std::string_view url);
 
     enum class BasenameFormat : uint8_t
