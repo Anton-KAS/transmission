@@ -78,13 +78,17 @@ Provide `download-folders.json` in the standalone web root. For example:
 Use absolute paths on the daemon host. Labels and icons are optional.
 The last directory name is the default label. Exact duplicates keep the
 first entry. Choose `label`, `path`, or `label_and_path` for the display.
-Abbreviated paths are for display only. In `label_and_path` mode, focus or
-tap the path under the selection to see its full value.
+Abbreviated paths are for display only. Focus an option with the keyboard
+or press and hold it to preview its path. After selection, focus or tap
+the abbreviated path or the information button to see the full value.
+In `path` mode, numbers distinguish shortened paths that look alike.
 
 With `restricted` enabled, choose a folder each time you add or move
 torrents. Dropped files and links share one selection. An empty restricted
 list or an invalid or unavailable file blocks both operations until a
-successful retry. Set `restricted` to `false` to allow manual paths.
+successful retry. Retry preserves manual input and restores a selected
+folder only if the configuration still allows it. Set `restricted` to
+`false` to allow manual paths.
 This is a Web UI preference. Other RPC clients can still use arbitrary paths.
 
 Keep the deployment file outside version control and release archives.

@@ -39,10 +39,17 @@ function fitPaths(entries) {
       field.querySelector('.destination-detail').before(path);
       node = path;
     }
-    node.textContent = shortenPath(node.title, (text) => {
-      node.textContent = text;
+    // Two paths can differ only in the portion hidden by the ellipsis.
+    const format = (text) => {
+      return node.dataset.index && text !== node.title
+        ? `#${node.dataset.index} ${text}`
+        : text;
+    };
+    const compact = shortenPath(node.title, (text) => {
+      node.textContent = format(text);
       return node.scrollWidth <= node.clientWidth;
     });
+    node.textContent = format(compact);
   }
 }
 
@@ -56,6 +63,7 @@ export class DestinationPicker {
   trigger = document.createElement('button');
   list = element('div', 'destination-list');
   config = null;
+  failed = false;
   request = 0;
   spaceRequest = 0;
   selected = '';
@@ -64,6 +72,7 @@ export class DestinationPicker {
   constructor({ workarea, confirm }, remote, initial, id, labelText) {
     this.remote = remote;
     this.initial = initial;
+    this.labelText = labelText;
     this.confirm = confirm;
     const label = element('label', 'destination-label', `${labelText} `);
     label.htmlFor = id;
@@ -80,7 +89,7 @@ export class DestinationPicker {
     });
     this.input.addEventListener('change', () => this.freeSpace());
     label.append(this.space);
-    this.status.role = 'alert';
+    this.status.setAttribute('role', 'status');
     this.panel.append(this.field, this.status);
     workarea.append(label, this.panel);
 
@@ -91,18 +100,23 @@ export class DestinationPicker {
       }
     });
     this.list.id = makeUUID();
-    this.list.role = 'listbox';
-    this.list.ariaLabel = labelText;
+    this.list.setAttribute('role', 'listbox');
+    this.list.setAttribute('aria-label', labelText);
     this.list.hidden = true;
     this.list.addEventListener('mousedown', (event) => event.preventDefault());
     this.trigger.addEventListener('mousedown', (event) =>
       event.preventDefault(),
     );
     this.trigger.className = 'destination-trigger';
-    this.trigger.ariaHasPopup = 'listbox';
-    this.trigger.ariaExpanded = 'false';
+    this.trigger.setAttribute('aria-haspopup', 'listbox');
+    this.trigger.setAttribute('aria-expanded', 'false');
     this.trigger.setAttribute('aria-controls', this.list.id);
-    this.trigger.addEventListener('click', () => this.toggle(this.list.hidden));
+    this.trigger.addEventListener('click', () => {
+      this.toggle(this.list.hidden);
+      if (this.list.hidden) {
+        this.trigger.focus();
+      }
+    });
     this.panel.addEventListener('keydown', (event) => this.keyDown(event));
     this.panel.addEventListener('focusout', (event) => {
       if (
@@ -118,7 +132,7 @@ export class DestinationPicker {
       this.status.textContent = 'Loading download folders…';
       this.refresh();
       this.interval = setInterval(() => {
-        if (!this.busy && this.config && !document.hidden) {
+        if (!this.busy && !this.failed && this.config && !document.hidden) {
           this.refresh();
         }
       }, 15_000);
@@ -134,6 +148,10 @@ export class DestinationPicker {
   }
 
   focus() {
+    if (this.failed) {
+      this.status.querySelector('button').focus();
+      return;
+    }
     if (!this.config) {
       this.focusWhenReady = true;
       return;
@@ -142,7 +160,7 @@ export class DestinationPicker {
   }
 
   get value() {
-    if (!this.config) {
+    if (this.failed || !this.config) {
       return null;
     }
     if (this.config.folders.has(this.selected)) {
@@ -163,18 +181,29 @@ export class DestinationPicker {
         return;
       }
       if (
+        this.failed ||
         !deepEqual(config, this.config) ||
         !deepEqual([...config.folders.keys()], [...this.config.folders.keys()])
       ) {
+        const restoreFocus =
+          this.failed || this.panel.contains(document.activeElement);
+        this.failed = false;
         this.render(config);
+        if (restoreFocus) {
+          this.focus();
+        }
       }
     } catch (error) {
       if (this.closed || request !== this.request) {
         return;
       }
-      this.input.value = this.initial;
-      this.config = null;
-      this.selected = '';
+      // Keep the draft across a failed poll, but never submit stale settings.
+      const restoreFocus =
+        this.panel.contains(document.activeElement) ||
+        this.failed ||
+        this.focusWhenReady;
+      this.failed = true;
+      this.toggle(false);
       this.observer.disconnect();
       this.field.replaceChildren();
       this.space.textContent = '';
@@ -190,6 +219,9 @@ export class DestinationPicker {
         retry,
       );
       this.update();
+      if (restoreFocus) {
+        retry.focus();
+      }
     }
   }
 
@@ -212,7 +244,7 @@ export class DestinationPicker {
       if (useDownloadFolders) {
         await this.refresh();
       }
-      if (this.closed || !this.config) {
+      if (this.closed || this.failed || !this.config) {
         return false;
       }
       for (const item of batch) {
@@ -225,6 +257,9 @@ export class DestinationPicker {
     } finally {
       this.busy = false;
       workarea.inert = false;
+      if (!this.closed && this.value !== path) {
+        this.focus();
+      }
       this.update();
     }
   }
@@ -240,6 +275,8 @@ export class DestinationPicker {
       !config.folders.has(this.selected)
     ) {
       if (this.selected) {
+        this.status.textContent =
+          'Download folders changed. Choose a destination again.';
         this.input.value = this.initial;
       }
       this.selected = '';
@@ -251,21 +288,31 @@ export class DestinationPicker {
       this.field.append(this.input);
     }
     if (config.folders.size > 0) {
-      this.field.append(this.trigger, this.list);
+      const preview = element('span', 'destination-preview');
+      preview.setAttribute('aria-hidden', 'true');
+      this.field.append(this.trigger, this.list, preview);
       for (const folder of config.folders.values()) {
         const option = element('button', 'destination-option');
-        option.role = 'option';
+        option.setAttribute('role', 'option');
         option.tabIndex = -1;
-        option.ariaLabel = `${folder.label}, ${folder.path}`;
+        option.setAttribute('aria-label', `${folder.label}, ${folder.path}`);
         option.title = folder.path;
-        this.fill(option, folder);
+        const previewPath = () => {
+          preview.textContent = folder.path;
+        };
+        option.addEventListener('focus', previewPath);
+        option.addEventListener('pointerdown', previewPath);
+        this.fill(option, folder, this.list.childElementCount + 1);
         option.addEventListener('click', () => {
           this.selected = folder.path;
           this.input.value = folder.path;
           this.render(config);
           this.trigger.focus();
         });
-        option.ariaSelected = String(this.selected === folder.path);
+        option.setAttribute(
+          'aria-selected',
+          String(this.selected === folder.path),
+        );
         this.list.append(option);
       }
       this.showSelection();
@@ -278,11 +325,11 @@ export class DestinationPicker {
     }
   }
 
-  fill(row, folder) {
+  fill(row, folder, index) {
     const { display } = this.config;
     if (folder.icon) {
       const icon = element('span', 'destination-icon', folder.icon);
-      icon.ariaHidden = 'true';
+      icon.setAttribute('aria-hidden', 'true');
       row.append(icon);
     }
     if (display !== 'path') {
@@ -291,6 +338,9 @@ export class DestinationPicker {
     if (display !== 'label') {
       const path = element('span', 'destination-path', folder.path);
       path.title = folder.path;
+      if (display === 'path') {
+        path.dataset.index = String(index);
+      }
       row.append(path);
       this.observer.observe(path);
     }
@@ -300,33 +350,52 @@ export class DestinationPicker {
     this.trigger.replaceChildren();
     this.trigger.removeAttribute('title');
     if (!this.config.restricted) {
-      this.trigger.ariaLabel = 'Choose a download folder';
+      this.trigger.setAttribute('aria-label', 'Choose a download folder');
       return;
     }
     const folder = this.config.folders.get(this.selected);
     if (!folder) {
       this.trigger.textContent = 'Select destination…';
-      this.trigger.removeAttribute('aria-label');
+      this.trigger.setAttribute(
+        'aria-label',
+        `${this.labelText} Select destination…`,
+      );
       return;
     }
-    this.trigger.ariaLabel = `${folder.label}, ${folder.path}`;
+    this.trigger.setAttribute(
+      'aria-label',
+      `${this.labelText} ${folder.label}, ${folder.path}`,
+    );
     this.trigger.title = folder.path;
-    this.fill(this.trigger, folder);
+    this.fill(
+      this.trigger,
+      folder,
+      [...this.config.folders.keys()].indexOf(folder.path) + 1,
+    );
     const path = this.trigger.querySelector('.destination-path');
     if (path && this.config.display === 'label_and_path') {
       this.observer.unobserve(path);
       this.observer.observe(this.trigger);
-      path.role = 'note';
-      path.ariaLabel = folder.path;
+      path.setAttribute('role', 'note');
+      path.setAttribute('aria-label', folder.path);
       const detail = element('span', 'destination-detail', folder.path);
-      detail.ariaHidden = 'true';
+      detail.setAttribute('aria-hidden', 'true');
       this.field.append(path, detail);
+    } else {
+      const info = element('button', 'destination-info', 'ⓘ');
+      info.setAttribute('aria-label', 'Show full path');
+      info.title = folder.path;
+      info.addEventListener('click', () => info.focus());
+      const detail = element('span', 'destination-detail', folder.path);
+      detail.id = makeUUID();
+      info.setAttribute('aria-describedby', detail.id);
+      this.field.append(info, detail);
     }
   }
 
   toggle(open) {
     this.list.hidden = !open;
-    this.trigger.ariaExpanded = String(open);
+    this.trigger.setAttribute('aria-expanded', String(open));
     if (open) {
       const rect = this.field.getBoundingClientRect();
       const below = globalThis.innerHeight - rect.bottom;
@@ -344,10 +413,23 @@ export class DestinationPicker {
 
   keyDown(event) {
     const { key, target } = event;
-    if (target === this.input || !this.config) {
+    if (target === this.input) {
       return;
     }
-    if (key === 'Escape' && !this.list.hidden) {
+    // Keep application shortcuts out of the picker. Escape still closes the
+    // dialog when neither the list nor a path preview is open.
+    if (key !== 'Escape') {
+      event.stopPropagation();
+    }
+    if (this.failed || !this.config) {
+      return;
+    }
+    if (
+      key === 'Escape' &&
+      target.matches('.destination-info, .destination-path')
+    ) {
+      this.trigger.focus();
+    } else if (key === 'Escape' && !this.list.hidden) {
       this.toggle(false);
       this.trigger.focus();
     } else if (

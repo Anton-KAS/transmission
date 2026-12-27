@@ -128,6 +128,7 @@ export class OpenDialog extends EventTarget {
     const { confirm, root, heading, workarea } = elements;
 
     root.classList.add('open-torrent');
+    elements.message.setAttribute('role', 'alert');
     heading.textContent = 'Add Torrents';
     confirm.textContent = 'Add';
 

@@ -1786,6 +1786,7 @@ input + .destination-trigger {
   cursor: help;
 }
 
+.destination-preview,
 .destination-detail {
   display: none;
   position: absolute;
@@ -1802,6 +1803,31 @@ input + .destination-trigger {
   user-select: text;
 }
 
+.destination-preview {
+  top: auto;
+  bottom: 100%;
+  pointer-events: none;
+}
+
+.destination-list.above + .destination-preview {
+  top: 100%;
+  bottom: auto;
+}
+
+.destination-list:has(:focus-visible, :active) + .destination-preview {
+  display: block;
+}
+
+.destination-field:has(.destination-info) .destination-trigger {
+  flex: 1;
+}
+
+.destination-info {
+  padding: 0 8px;
+  cursor: help;
+}
+
+.destination-info:focus + .destination-detail,
 .destination-path:focus + .destination-detail {
   display: block;
 }

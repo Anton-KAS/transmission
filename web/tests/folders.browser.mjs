@@ -129,10 +129,15 @@ test('download folders with an isolated 4.1.5 RPC fixture', async (t) => {
     await button.waitFor({ state: 'detached' });
   };
   const hash = 'a'.repeat(40);
+  await page.clock.install();
   await page.goto(`${url}?addtorrent=${hash}`);
   await button.waitFor();
   assert.ok(await confirm.isDisabled());
   await button.press('ArrowDown');
+  await page.locator('.destination-preview').waitFor();
+  await page.keyboard.press('o');
+  assert.equal(await button.getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('input[type=url]').inputValue(), hash);
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   assert.equal(calls.length, 0);
@@ -161,6 +166,15 @@ test('download folders with an isolated 4.1.5 RPC fixture', async (t) => {
   settings = config;
   await retry.click();
   await select();
+  settings = null;
+  await page.clock.fastForward(15_100);
+  await retry.waitFor();
+  assert.ok(await confirm.isDisabled());
+  settings = config;
+  await retry.click();
+  await button.waitFor();
+  assert.equal(await button.getAttribute('title'), folder);
+  assert.ok(await confirm.isEnabled());
   const files = [
     {
       buffer: Buffer.from('data'),
@@ -172,6 +186,7 @@ test('download folders with an isolated 4.1.5 RPC fixture', async (t) => {
   settings = { ...config, folders: [folders[1]] };
   await confirm.click();
   await button.getByText(/Select destination/).waitFor();
+  await page.getByText(/Download folders changed/).waitFor();
   assert.ok(await confirm.isDisabled());
   assert.equal(calls.length, 2);
   await select();
@@ -223,6 +238,14 @@ test('download folders with an isolated 4.1.5 RPC fixture', async (t) => {
   await select(1);
   assert.equal(await input.inputValue(), destination);
   await input.fill('/manual folder');
+  settings = null;
+  await page.clock.fastForward(15_100);
+  await retry.waitFor();
+  assert.ok(await confirm.isDisabled());
+  settings = { ...config, restricted: false };
+  await retry.click();
+  await input.waitFor();
+  assert.equal(await input.inputValue(), '/manual folder');
   await page.locator('input[type=url]').fill(links[0]);
   await submit();
   assert.equal(calls[7].params.download_dir, '/manual folder');
@@ -265,8 +288,33 @@ test('download folders with an isolated 4.1.5 RPC fixture', async (t) => {
       Number(display === 'path'),
     );
     await first.click();
+    await page.getByRole('button', { name: 'Show full path' }).focus();
+    await page.locator('.destination-detail').waitFor();
+    await page.keyboard.press('Escape');
+    await button.waitFor();
+    assert.ok(await page.locator('.destination-detail').isHidden());
     await page.locator('.dialog-dismiss-button').click();
   }
+  // Path-only rows must remain distinct when their differing segment is hidden.
+  const similar = ['one', 'two'].map((part) => ({
+    path: `/archive/${'parent/'.repeat(8)}${part}/${'child/'.repeat(8)}Movies`,
+  }));
+  settings = { ...config, display: 'path', folders: similar };
+  await open();
+  await button.tap();
+  await checkLayout(page);
+  const paths = page.locator('.destination-option .destination-path');
+  const [firstPath, secondPath] = await paths.allTextContents();
+  assert.notEqual(firstPath, secondPath);
+  await paths.last().tap();
+  await page.getByRole('button', { name: 'Show full path' }).tap();
+  await page.locator('.destination-detail').waitFor();
+  assert.equal(
+    await page.locator('.destination-detail').textContent(),
+    similar[1].path,
+  );
+  await page.locator('.dialog-dismiss-button').click();
+
   for (const width of [700, 390, 320]) {
     await page.setViewportSize({ height: 760, width });
     for (const colorScheme of ['light', 'dark']) {
