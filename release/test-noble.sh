@@ -45,6 +45,12 @@ mixed() {
     grep -F "transmission-common (= $expected)" <<<"$result"
 }
 
+check_service() {
+    [[ $(systemctl is-enabled "$service" || true) == "$enabled" ]]
+    [[ $(systemctl is-active "$service" || true) == "$state" ]]
+}
+
+downloads_mode=775
 case "$scenario" in
     fresh)
         for package in daemon cli; do
@@ -65,13 +71,21 @@ case "$scenario" in
         systemctl daemon-reload
         configure
         "${remote[@]}" --start-paused -a "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=fixture"
-        if [[ $scenario == disabled* ]]; then systemctl disable "$service"; fi
-        if [[ $scenario == stopped || $scenario == disabled ]]; then systemctl stop "$service"; fi
-        before=$(systemctl is-enabled "$service" || true)
-        state=$(systemctl is-active "$service" || true)
+        enabled=enabled
+        state=active
+        if [[ $scenario == disabled* ]]; then
+            systemctl disable "$service"
+            enabled=disabled
+            downloads_mode=750
+            dpkg-statoverride --update --add debian-transmission debian-transmission 750 "$home/downloads"
+        fi
+        if [[ $scenario == stopped || $scenario == disabled ]]; then
+            systemctl stop "$service"
+            state=inactive
+        fi
+        check_service
         "${apt[@]}" -o Dpkg::Options::=--force-confold install "$kas"/*.deb
-        [[ $(systemctl is-enabled "$service" || true) == "$before" ]]
-        [[ $(systemctl is-active "$service" || true) == "$state" ]]
+        check_service
         systemctl start "$service"
         systemctl show "$service" -p Environment | grep -F UPGRADE_TEST=1
         "${remote[@]}" -t all -i | grep -Fi aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -84,7 +98,7 @@ done
 pid=$(systemctl show "$service" -p MainPID --value)
 [[ $(stat -c %U "/proc/$pid") == debian-transmission ]]
 [[ $(readlink -f "$home/info/settings.json") == "$conf" ]]
-[[ $(stat -c '%U:%G:%a' "$home/downloads") == debian-transmission:debian-transmission:775 ]]
+[[ $(stat -c '%U:%G:%a' "$home/downloads") == debian-transmission:debian-transmission:"$downloads_mode" ]]
 [[ $(stat -c '%U:%G:%a' "$home/info/") == debian-transmission:debian-transmission:750 ]]
 [[ $(stat -c '%U:%G:%a' "/etc/$service") == root:debian-transmission:2770 ]]
 [[ $(stat -c '%U:%G' "$conf") == debian-transmission:debian-transmission ]]
@@ -109,5 +123,14 @@ if [[ $scenario == fresh ]]; then
     systemctl daemon-reload
     systemctl restart "$service"
     standard
+
+    systemctl stop "$service"
+    mv "$conf" "$conf.saved"
+    ln -s "$conf.saved" "$conf"
+    if "/var/lib/dpkg/info/$service.postinst" configure "$version"; then
+        echo "Unexpectedly accepted a symlink for settings.json" >&2
+        exit 1
+    fi
+    mv -T "$conf.saved" "$conf"
 fi
 echo "PASS $scenario"

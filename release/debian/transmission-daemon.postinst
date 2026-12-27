@@ -19,8 +19,11 @@ if [ "$1" = configure ]; then
     set_perms debian-transmission 00775 /var/lib/transmission-daemon/downloads
     # The daemon rewrites settings with its download umask. Restrict traversal.
     set_perms root 02770 /etc/transmission-daemon
-    if [ -f /etc/transmission-daemon/settings.json ]; then
-        set_perms debian-transmission 0660 /etc/transmission-daemon/settings.json
+    # The daemon replaces settings inside this group-writable directory.
+    # Never chown or chmod a path controlled by the service as root.
+    if [ -L /etc/transmission-daemon/settings.json ]; then
+        echo "Refusing a symlink for settings.json" >&2
+        exit 1
     fi
 fi
 
