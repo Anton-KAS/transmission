@@ -48,6 +48,7 @@ set(WEB_IMAGES
     assets/img/turtle.svg)
 
 add_custom_command(
+    VERBATIM
     OUTPUT
         "${CMAKE_CURRENT_BINARY_DIR}/public_html/transmission-app.css"
         "${CMAKE_CURRENT_BINARY_DIR}/public_html/transmission-app.css.LEGAL.txt"
@@ -69,8 +70,10 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/src" "src"
     COMMAND "${NPM}" ci --no-audit --no-fund --no-progress
-    COMMAND "${NPM}" run build
+    COMMAND "${CMAKE_COMMAND}" -E env "KAS_WEB_VERSION=${KAS_WEB_VERSION}" "${NPM}" run build
     DEPENDS
+        ${KAS_VERSION_FILE}
+        esbuild.mjs
         ${WEB_SOURCES}
         ${WEB_STYLES}
         ${WEB_IMAGES})
