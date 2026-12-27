@@ -1,0 +1,53 @@
+name: Sync main with upstream
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Anton-KAS/transmission' && github.ref == 'refs/heads/release/custom'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fast-forward main through GitHub fork sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          report() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          trap 'report "Sync failed. Check the API response, token permissions and Allow fork syncing in the main ruleset."' ERR
+          fork="repos/$GITHUB_REPOSITORY"
+          source="repos/transmission/transmission"
+          local_sha=$(gh api "$fork/git/ref/heads/main" --jq .object.sha)
+          upstream_sha=$(gh api "$source/git/ref/heads/main" --jq .object.sha)
+          report "Fork main: $local_sha"
+          report "Upstream main: $upstream_sha"
+          if [[ "$local_sha" == "$upstream_sha" ]]; then
+            report "Already up to date."
+            exit 0
+          fi
+
+          status=$(gh api "$fork/compare/$local_sha...$upstream_sha?per_page=1" --jq .status)
+          if [[ "$status" != ahead ]]; then
+            report "Stopped without writing. Upstream is $status relative to the fork."
+            exit 1
+          fi
+
+          # Only Allow fork syncing can update the protected mirror.
+          kind=$(gh api --method POST "$fork/merge-upstream" -f branch=main --jq .merge_type)
+          result=$(gh api "$fork/git/ref/heads/main" --jq .object.sha)
+          report "Sync method: $kind. Result: $result"
+          if [[ "$kind" != fast-forward || "$result" != "$upstream_sha" ]]; then
+            report "Unexpected sync result. Compare both heads before retrying."
+            exit 1
+          fi

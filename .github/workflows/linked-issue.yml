@@ -1,0 +1,45 @@
+name: Pull request policy
+
+on:
+  pull_request:
+    branches: [release/custom]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: linked-issue-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  linked-issue:
+    name: Linked issue
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Require an issue in this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # GraphQL variables must reach the server literally.
+          # shellcheck disable=SC2016
+          issues=$(gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F repo="${GITHUB_REPOSITORY#*/}" -F number="$PR" -f query='
+            query($owner: String!, $repo: String!, $number: Int!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                  closingIssuesReferences(first: 100) {
+                    nodes { number repository { nameWithOwner } }
+                  }
+                }
+              }
+            }' --jq '.data.repository.pullRequest.closingIssuesReferences.nodes')
+          if ! jq -e --arg repo "$GITHUB_REPOSITORY" 'any(.[]; .repository.nameWithOwner == $repo)' <<< "$issues" >/dev/null; then
+            echo "::error::Link an issue in $GITHUB_REPOSITORY. Add Closes #123 to the PR description or link it under Development and re-run this check."
+            exit 1
+          fi
+          jq -r --arg repo "$GITHUB_REPOSITORY" '.[] | select(.repository.nameWithOwner == $repo) | "Linked issue #\(.number)"' <<< "$issues"
