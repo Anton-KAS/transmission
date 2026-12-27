@@ -578,7 +578,8 @@ root name and privacy, unique paths, unchanged lengths for every retained path,
 and at least one new nonempty file. A different file order is allowed.
 Changes without growth or with missing paths require manual review.
 
-Preview accepts up to 16,384 files and 4 MiB of expanded file paths.
+Preview requires a piece size of at least 16 KiB and accepts up to 16,384
+files and 4 MiB of expanded file paths.
 Path comparison is bytewise after Transmission path sanitization. It does
 not account for case folding, Unicode normalization or symlinks on disk.
 Even when all lengths match, the candidate can

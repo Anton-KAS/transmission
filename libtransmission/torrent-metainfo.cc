@@ -7,6 +7,7 @@
 #include <cerrno> // for EINVAL
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -243,10 +244,18 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
         }
         else if (pathIs(PieceLengthKey) || pathIs(InfoKey, PieceLengthKey))
         {
+            if (layout_only_ && (value < tr_block_info::BlockSize || value > std::numeric_limits<uint32_t>::max()))
+            {
+                return false;
+            }
             piece_size_ = static_cast<uint32_t>(value);
         }
         else if (pathIs(InfoKey, LengthKey))
         {
+            if (layout_only_ && value < 0)
+            {
+                return false;
+            }
             length_ = value;
         }
         else if (pathIs(InfoKey, MetaVersionKey))
@@ -576,7 +585,7 @@ private:
                 return false;
             }
 
-            if (piece_size_ == 0U || (layout_only_ && piece_size_ < tr_block_info::BlockSize))
+            if (piece_size_ == 0U)
             {
                 if (!context.error)
                 {

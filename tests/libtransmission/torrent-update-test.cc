@@ -176,6 +176,9 @@ TEST(TorrentUpdate, boundedLayout)
     }
     auto data = bencode(files);
     auto candidate = tr_torrent_metainfo{};
+    EXPECT_FALSE(
+        candidate.parse_update_layout("d4:infod6:lengthi-1e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee"));
+    EXPECT_FALSE(candidate.parse_update_layout(bencode({ { "a", "1" } }, 8192)));
     EXPECT_TRUE(candidate.parse_update_layout(data));
     data.replace(data.find("4:show"), 6, "4096:" + std::string(4096, 'a'));
     EXPECT_FALSE(candidate.parse_update_layout(data));
