@@ -3,6 +3,8 @@ set(WEB_SOURCES
     src/action-manager.js
     src/alert-dialog.js
     src/context-menu.js
+    src/destination-picker.js
+    src/download-folders.js
     src/file-row.js
     src/formatter.js
     src/inspector.js
