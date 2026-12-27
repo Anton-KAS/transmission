@@ -31,7 +31,7 @@ before(async () => {
 });
 after(() => browser.close());
 
-async function fixture(t, root = '../build/web-folders') {
+async function fixture(t, root = '../build/web-folders', topics = false) {
   const page = await browser.newPage({ hasTouch: true });
   page.setDefaultTimeout(4000);
   const errors = [];
@@ -63,6 +63,7 @@ async function fixture(t, root = '../build/web-folders') {
         return reply({
           download_dir: '/default',
           start_added_torrents: true,
+          topic_updates: topics,
           version: '4.1.5 (004527f)',
         });
       case 'torrent_get':
@@ -78,6 +79,7 @@ async function fixture(t, root = '../build/web-folders') {
           return state.delay.resolve(reply);
         }
         return reply({ path: params.path, size_bytes: 123_456_789 });
+      case 'torrent_topic_add':
       case 'torrent_add':
       case 'torrent_set_location':
         state.calls.push({ method, params });
@@ -414,4 +416,25 @@ test('long paths stay distinct and selection does not resize the dialog', async 
     assert.ok(selected.x >= 0 && selected.x + selected.width <= width);
     await page.locator('.dialog-dismiss-button').click();
   }
+});
+
+test('topic subscription is opt-in and survives folder retry', async (t) => {
+  const { page, open, choose, confirm, state } = await fixture(
+    t,
+    '../build/web-folders',
+    true,
+  );
+  await open();
+  const checkbox = page.getByLabel('Download updates automatically');
+  assert.equal(await checkbox.isChecked(), false);
+  await checkbox.check();
+  await page.locator('input[type=url]').fill(link);
+  await choose();
+  state.afterConflict = config;
+  await confirm.click();
+  await checkbox.waitFor({ state: 'detached' });
+  assert.equal(state.calls.length, 2);
+  assert.deepEqual(state.calls[0], state.calls[1]);
+  assert.equal(state.calls[0].method, 'torrent_topic_add');
+  assert.equal(state.calls[0].params.filename, link);
 });

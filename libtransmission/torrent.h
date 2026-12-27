@@ -199,6 +199,11 @@ struct tr_torrent
     }
 
     void save_resume_file();
+    void checkpoint_resume()
+    {
+        set_dirty();
+        save_resume_file();
+    }
 
     [[nodiscard]] constexpr auto started_recently(time_t const now, time_t recent_secs = 120) const noexcept
     {

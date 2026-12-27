@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-Transmission
 #pragma once
 
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace libtransmission
 {
+[[nodiscard]] std::string read_topic_file(std::string_view path, size_t limit);
+// 64-byte capability followed by the two 40-character infohashes.
+[[nodiscard]] std::optional<std::string> topic_fence(std::string_view config_dir);
+
 struct TopicMatch
 {
     std::string_view status;

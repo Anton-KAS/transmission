@@ -74,10 +74,17 @@ export class OpenDialog extends EventTarget {
 
   async _onConfirm() {
     const { controller, elements, remote, picker } = this;
-    const { file_input, start_input, url_input } = elements;
+    const {
+      file_input,
+      start_input,
+      url_input,
+      updates_input,
+      message: alert,
+    } = elements;
+    const subscribe = updates_input?.checked;
     const paused = !start_input.checked;
     const files = [...file_input.files];
-    elements.message.textContent = '';
+    alert.textContent = '';
     const urls = url_input.value
       .split('\n')
       .map((url) => url.trim())
@@ -100,6 +107,11 @@ export class OpenDialog extends EventTarget {
       for (const url of urls) {
         items.push({ name: url, params: { filename: url } });
       }
+      if (subscribe && (items.length !== 1 || failures.length > 0)) {
+        throw new Error(
+          'Choose one topic URL or torrent file per subscription.',
+        );
+      }
       if (items.length === 0 && failures.length > 0) {
         throw new Error(failures.join('\n'));
       }
@@ -107,7 +119,12 @@ export class OpenDialog extends EventTarget {
     };
     const send = ({ name, params }, destination) => {
       return remote.addTorrent(
-        { ...params, download_dir: destination, paused },
+        {
+          ...params,
+          download_dir: destination,
+          paused,
+          subscribe,
+        },
         (response) => {
           const message = getErrorMessage(response);
           if (message !== null) {
@@ -142,11 +159,11 @@ export class OpenDialog extends EventTarget {
           showError('Could not add some torrents', failures.join('\n'));
         }
       } else if (!this.closed) {
-        elements.message.textContent = failures.join('\n');
+        alert.textContent = failures.join('\n');
       }
     } catch (error) {
       if (!this.closed) {
-        elements.message.textContent = error.message;
+        alert.textContent = error.message;
         file_input.focus();
       }
     }
@@ -220,6 +237,21 @@ export class OpenDialog extends EventTarget {
     label.setAttribute('for', check.id);
     label.textContent = 'Start when added';
     checkarea.append(label);
+
+    if (this.controller.session_properties.topic_updates === true) {
+      const row = document.createElement('div');
+      const updates = document.createElement('input');
+      updates.type = 'checkbox';
+      updates.id = makeUUID();
+      const description = document.createElement('label');
+      description.htmlFor = updates.id;
+      description.textContent = 'Download updates automatically';
+      row.title =
+        'Choose one configured topic URL or matching torrent file. Remove its topic label to unsubscribe.';
+      row.append(updates, description);
+      workarea.append(row);
+      elements.updates_input = updates;
+    }
 
     return elements;
   }

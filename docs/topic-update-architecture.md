@@ -1,6 +1,6 @@
 # Architecture decision for topic updates
 
-Proposed for #6. Draft #9 currently implements read-only previews. This review compares code and published behavior. The recovery experiments used an isolated prototype.
+Proposed for #6. Draft #9 includes read-only previews and an [experimental local worker](../extras/topic-updates/README.md) for an exclusively managed session. This review compares code and published behavior. The recovery experiments used an isolated prototype.
 
 ## Native download and verification
 
@@ -15,7 +15,10 @@ publication and user scripts until commit. Run a full native recheck there.
 Use Transmission’s completion state, piece picker, transfer queues, limits
 and retry behavior to fetch missing data. Keep the existing torrent intact.
 The coordinator must never request individual ranges or maintain a second
-completion bitmap. These staging and publication steps are still pending.
+completion bitmap. The experimental worker runs a private staging daemon and fences RPC writes
+during publication. This deployment depends on a dedicated, single-writer
+directory, trusted RPC clients and controlled sources. General-purpose use
+still needs engine-level coordination with every possible writer.
 
 ## Alternatives
 

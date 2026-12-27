@@ -1,0 +1,400 @@
+# SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-Transmission
+"""End-to-end tests with a private daemon and synthetic loopback web seed."""
+
+import hashlib
+import http.server
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import worker
+
+URL = "https://forum.example/topics?id=42"
+OLD = {"one": b"a" * 36500, "two": b"b" * 36500}
+NEW = {**OLD, "three": b"c" * 25304}
+PIECE = 16384
+
+
+def encode(value):
+    if isinstance(value, str):
+        return encode(value.encode())
+    if isinstance(value, bytes):
+        return str(len(value)).encode() + b":" + value
+    if isinstance(value, int):
+        return b"i%de" % value
+    if isinstance(value, list):
+        return b"l" + b"".join(map(encode, value)) + b"e"
+    return b"d" + b"".join(encode(k) + encode(value[k]) for k in sorted(value)) + b"e"
+
+
+class Seed(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path.startswith("/announce"):
+            data = encode({"interval": 600, "peers": b""})
+            self.send_response(200)
+        elif self.path.startswith("/season/"):
+            if gate := getattr(self.server, "gate", None):
+                gate.set()
+                self.server.release.wait(10)
+                return
+            content = self.server.files[self.path.split("/")[-1]]
+            start, end = map(
+                int, re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers["Range"]).groups()
+            )
+            data = content[start : end + 1]
+            self.server.sent += len(data)
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(content)}")
+        else:
+            self.send_error(404)
+            return
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class TestSource(unittest.TestCase):
+    def test_proxy_does_not_follow_redirect_or_fallback(self):
+        options = {
+            "url_prefix": "https://source.example/files/",
+            "proxy": "http://proxy.example:1234",
+        }
+        with patch.object(http.client, "HTTPSConnection") as connect:
+            connect.return_value.getresponse.return_value.status = 302
+            with self.assertRaises(worker.Hold):
+                worker.fetch_topic(options, "42")
+            connect.assert_called_once_with("proxy.example", 1234, timeout=15)
+            connect.return_value.set_tunnel.assert_called_once_with(
+                "source.example", 443
+            )
+            connect.return_value.request.assert_called_once_with(
+                "GET", "/files/42", headers={"Accept": "application/x-bittorrent"}
+            )
+
+
+class Interrupted(BaseException):
+    pass
+
+
+@unittest.skipUnless(
+    os.getenv("TR_TEST_DAEMON"), "set TR_TEST_DAEMON to the built daemon"
+)
+class TestWorker(unittest.TestCase):
+    def setUp(self):
+        self.binary = str(Path(os.environ["TR_TEST_DAEMON"]).resolve(strict=True))
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.config = base / "config"
+        self.dest = base / "downloads"
+        self.inbox = self.config / "topic-inbox" / "alpha" / "42.torrent"
+        self.inbox.parent.mkdir(parents=True)
+        self.live = self.dest / "season"
+        self.live.mkdir(parents=True)
+        for k, v in OLD.items():
+            (self.live / k).write_bytes(v)
+        self.original = worker.identity(self.live)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Seed)
+        self.server.sent = 0
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.publish(OLD)
+        self.port = port()
+        self.settings = {
+            "rpc_port": self.port,
+            "download_dir": str(self.dest),
+            "daemon": self.binary,
+            "limit_kbps": 256,
+            "max_download_bytes": 50000,
+            "bind_ipv4": "127.0.0.1",
+            "bind_ipv6": "::1",
+            "peer_port": port(),
+            "timeout_seconds": 15,
+            "poll_seconds": 1,
+            "max_backups": 4,
+            "retention_seconds": 3600,
+        }
+        for name, value in {
+            "topic-providers": {
+                "version": 1,
+                "providers": [{"provider_id": "alpha", "topic_prefix": URL[:-2]}],
+            },
+            "topic-worker": self.settings,
+            "settings": {
+                "torrent_added_verify_mode": "full",
+                "pex_enabled": False,
+                "download_dir": str(self.dest),
+            },
+        }.items():
+            (self.config / (name + ".json")).write_text(json.dumps(value))
+        self.start()
+        self.addCleanup(self.stop)
+
+    def start(self):
+        command = [
+            self.binary,
+            "-f",
+            "-g",
+            str(self.config),
+            "-O",
+            "-Y",
+            "-M",
+            "-i",
+            "127.0.0.1",
+            "-I",
+            "::1",
+            "-r",
+            "127.0.0.1",
+            "-p",
+            str(self.port),
+            "-P",
+            str(port()),
+        ]
+        self.proc = subprocess.Popen(
+            command, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL
+        )
+        self.monitor = worker.Monitor(self.config)
+        self.rpc = self.monitor.rpc
+        for _ in range(100):
+            self.assertIsNone(self.proc.poll())
+            try:
+                worker.safe_session(self.rpc, self.config)
+                return
+            except ConnectionRefusedError:
+                time.sleep(0.05)
+        self.fail("daemon failed to start")
+
+    def stop(self):
+        self.monitor.close()
+        self.proc.terminate()
+        self.proc.wait(10)
+
+    def publish(self, files, url=URL):
+        self.server.files = files
+        data = b"".join(files.values())
+        info = {
+            "name": "season",
+            "files": [{"length": len(v), "path": [k]} for k, v in files.items()],
+            "private": 1,
+            "piece length": PIECE,
+            "pieces": b"".join(
+                hashlib.sha1(data[i : i + PIECE]).digest()
+                for i in range(0, len(data), PIECE)
+            ),
+        }
+        base = f"http://127.0.0.1:{self.server.server_port}/"
+        self.inbox.write_bytes(
+            encode(
+                {
+                    "comment": url,
+                    "info": info,
+                    "url-list": [base],
+                    "announce": base + "announce",
+                }
+            )
+        )
+
+    def subscribe(self, upload=False):
+        args = {"metainfo": worker.encoded(self.inbox)} if upload else {"filename": URL}
+        self.old = self.rpc(
+            "torrent_topic_add", **args, download_dir=str(self.dest), paused=True
+        )["torrent_added"]["hash_string"]
+        row = self.rpc.wait(self.old, 10)
+        self.assertEqual(row["left_until_done"], 0)
+        self.assertTrue(row["labels"])
+        self.rpc("torrent_start", ids=[self.old])
+        for _ in range(50):
+            if self.rpc.get(self.old)["status"] == 6:
+                return
+            time.sleep(0.1)
+        self.fail("original not seeding")
+
+    def assert_version(self, files):
+        self.assertEqual({x.name: x.read_bytes() for x in self.live.iterdir()}, files)
+        self.assertEqual(worker.identity(self.live) == self.original, files == OLD)
+        self.assertFalse(self.monitor.lock.exists())
+        rows = self.rpc(
+            "torrent_get", fields=["hash_string", "labels", "download_dir"]
+        )["torrents"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["hash_string"] == self.old, files == OLD)
+        self.assertTrue(rows[0]["labels"])
+        self.assertEqual(Path(rows[0]["download_dir"]), self.dest)
+
+    def test_download(self):
+        self.subscribe(upload=True)
+        self.publish(NEW)
+        self.monitor.poll()
+        self.monitor.poll()
+        self.assert_version(NEW)
+        self.assertEqual(self.server.sent, 32768)
+        (backup,) = self.dest.glob(".topic-*/season")
+        self.assertEqual(worker.identity(backup), self.original)
+        self.assertEqual({x.name: x.read_bytes() for x in backup.iterdir()}, OLD)
+
+        self.monitor.db.execute("UPDATE backups SET expires=0")
+        self.monitor.expire_backups()
+        self.assertFalse(backup.exists())
+        self.proc.kill()
+        self.proc.wait()
+        self.stop()
+        self.start()
+        self.assert_version(NEW)
+        rows = self.rpc("torrent_get", fields=["status"])["torrents"]
+        self.assertNotEqual(rows[0]["status"], 0)
+
+    def test_pending_file(self):
+        meta = worker.encoded(self.inbox)
+        self.inbox.unlink()
+        self.old = self.rpc(
+            "torrent_topic_add", metainfo=meta, download_dir=str(self.dest), paused=True
+        )["torrent_added"]["hash_string"]
+        row = self.rpc.wait(self.old, 10)
+        self.assertTrue(row["labels"][0].endswith("/pending"))
+        self.publish(NEW)
+        self.monitor.poll()
+        self.assertIsNone(
+            self.monitor.db.execute("SELECT digest FROM binding").fetchone()
+        )
+        self.publish(OLD)
+        self.monitor.poll()
+        self.assertEqual(
+            self.monitor.db.execute("SELECT digest FROM binding").fetchone(),
+            (self.old,),
+        )
+
+    def test_wrong_destination(self):
+        with self.assertRaises(worker.Hold):
+            self.rpc(
+                "torrent_topic_add",
+                filename=URL,
+                download_dir=str(self.config),
+                paused=True,
+            )
+
+    def test_reject(self):
+        with self.assertRaises(worker.Hold):
+            self.rpc("torrent_topic_add", filename=URL + "3")
+        self.subscribe()
+        self.publish(NEW, URL + "1")
+        self.monitor.poll()
+        self.publish({**NEW, "one": b"x" * 36500})
+        self.monitor.poll()
+        self.assertEqual(list(self.dest.glob(".topic-*")), [])
+        self.assert_version(OLD)
+        self.assertEqual(self.server.sent, 0)
+
+    def test_worker_killed_during_download(self):
+        self.subscribe()
+        self.publish(NEW)
+        self.server.gate = threading.Event()
+        self.server.release = threading.Event()
+        self.monitor.close()
+        child = subprocess.Popen(
+            [sys.executable, worker.__file__, str(self.config), "--once"]
+        )
+        try:
+            self.assertTrue(self.server.gate.wait(15))
+        finally:
+            child.kill()
+            child.wait()
+            self.server.release.set()
+        self.monitor = worker.Monitor(self.config)
+        self.rpc = self.monitor.rpc
+        for _ in range(150):
+            try:
+                self.monitor.recover()
+                break
+            except BlockingIOError:
+                time.sleep(0.1)
+        self.assertEqual(list(self.dest.glob(".topic-*")), [])
+        self.assert_version(OLD)
+
+    def test_unsubscribe(self):
+        self.subscribe()
+        with self.assertRaises(worker.Hold):
+            self.rpc(
+                "torrent_set", ids=[self.old], labels=["topic/alpha/55/" + self.old]
+            )
+        self.rpc("torrent_set", ids=[self.old], labels=[])
+        self.publish(NEW)
+        self.monitor.poll()
+        self.assertEqual(self.server.sent, 0)
+        self.assertFalse(self.rpc.get(self.old)["labels"])
+        self.assertEqual(worker.identity(self.live), self.original)
+
+    def test_rpc_failure(self):
+        self.subscribe()
+        self.publish(NEW)
+        with patch.object(
+            self.rpc, "add", side_effect=worker.Hold("simulated RPC failure")
+        ):
+            self.monitor.poll()
+        self.assert_version(OLD)
+        self.assertEqual(list(self.dest.glob(".topic-*")), [])
+
+    def restart(self):
+        with self.assertRaises(worker.Hold):
+            worker.RPC(self.port)("torrent_start", ids=[self.old])
+        self.proc.kill()
+        self.proc.wait()
+        self.stop()
+        self.start()
+        self.monitor.recover()
+        self.monitor.recover()
+
+    def test_interrupted_exchange(self):
+        self.subscribe()
+        self.publish(NEW)
+        with (
+            patch.object(self.rpc, "add", side_effect=Interrupted),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.restart()
+        self.assert_version(OLD)
+
+    def test_interrupted_before_resume(self):
+        self.subscribe()
+        self.publish(NEW)
+        with (
+            patch.object(self.monitor, "verify", side_effect=Interrupted),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.restart()
+        self.assert_version(OLD)
+
+    def test_interrupted_commit(self):
+        self.subscribe()
+        self.publish(NEW)
+        with (
+            patch.object(self.monitor, "complete", side_effect=Interrupted),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.restart()
+        self.assert_version(NEW)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,127 @@
+# Topic update worker
+
+Experimental companion for this fork's daemon and Web UI. Use a separate,
+single-writer session on a private local filesystem. Do not enable it on a
+shared downloads tree. Administrators control the configuration, metadata
+inbox, network route and RPC clients. The worker can replace directories and
+remove obsolete torrent entries. It never requests deletion of payload data
+through RPC.
+
+## Setup
+
+1. Build the daemon and Web UI from the same commit. Use Python 3.11 or newer
+   on macOS or Linux with atomic directory exchange support. The daemon must
+   listen on loopback at the configured RPC port with the default RPC path.
+   Keep the configuration and download directories separate. Disable scripts,
+   the incomplete directory and watch directory. The daemon suppresses the
+   watch directory when the worker configuration is present.
+2. Install [topic-providers.json](../../docs/topic-subscriptions.md#configuring-the-offline-preview)
+   and the following `topic-worker.json` in the daemon configuration directory.
+   Replace all example values. Only the daemon user and administrator should
+   have access to configuration, journals and backup directories.
+
+```json
+{
+  "daemon": "/example/bin/transmission-daemon",
+  "download_dir": "/example/downloads",
+  "rpc_port": 9091,
+  "peer_port": 51414,
+  "bind_ipv4": "127.0.0.1",
+  "bind_ipv6": "::1",
+  "poll_seconds": 900,
+  "timeout_seconds": 7200,
+  "limit_kbps": 2048,
+  "max_download_bytes": 2147483648,
+  "max_backups": 4,
+  "retention_seconds": 0
+}
+```
+
+3. Restart the dedicated daemon. Run the worker under the same account with
+   `python3 extras/topic-updates/worker.py "$CONFIG_DIR"`. Supervise it as a
+   separate service. Set `TR_TOPIC_RPC_AUTH` to `user:password` in its private
+   environment when using RPC authentication. The worker checks the daemon
+   configuration path before managing torrents. Keep the worker and daemon
+   in the same network namespace. The staging daemon needs its own peer port.
+   Enforce network isolation and VPN routing at the OS or container level.
+   Peer bind addresses alone cannot enforce the HTTP or tracker route.
+4. In Add Torrents, select the managed destination, choose one topic URL or
+   file and check **Download updates automatically**. Start the torrent when
+   ready. A paused or incomplete subscription waits until it is actively
+   seeding. Remove the `topic/...` label to unsubscribe. Closing the browser
+   has no effect on polling. Inspect worker logs for held updates.
+
+## Trusted sources
+
+A trusted publisher can atomically replace
+`$CONFIG_DIR/topic-inbox/<provider_id>/<topic_id>.torrent`. Match the URL
+inside the metadata to a configured rule. A topic URL requires an existing
+inbox entry. A local file with a unique hint can start without one. In that
+case the worker must observe its exact hash from a trusted source before
+accepting a newer version. A missing historical hash leaves it pending.
+There is no dependency on a database dump.
+
+Optionally add a `sources` object to the worker settings. Each configured
+provider must serve the complete current .torrent at a trusted HTTPS prefix
+followed by the decimal topic ID. This is a by-ID resolver contract. No HTML
+scraping or provider API is assumed.
+
+```json
+{
+  "sources": {
+    "alpha": {
+      "url_prefix": "https://resolver.example/download?id=",
+      "proxy": "http://proxy.example:3128",
+      "token_env": "TR_TOPIC_SOURCE_ALPHA"
+    }
+  }
+}
+```
+
+The proxy must support CONNECT. Set `proxy` to JSON null only for an explicitly
+direct route. Omit `token_env` for public endpoints. Other endpoints receive
+the named bearer token over TLS. Redirects and proxy fallback are disabled.
+An unavailable endpoint holds the update. A successful response for an
+installed subscription can populate the local inbox. Only use publishers
+authorized to select the payload. Matching a metadata comment alone gives
+no assurance of provenance. The source proxy covers metadata only.
+
+## Publication and recovery
+
+- Only complete, actively seeding v1 directory torrents with all files wanted,
+  normal file priorities and a unique directory are eligible. Added files must
+  preserve all old paths, lengths and contents. Tracker and web seed lists must
+  remain unchanged. No renames, shared directories, symlinks or hardlinks.
+- Private staging requires space for another full copy. The helper uses native
+  Transmission verification and transfers with its own speed limit, no scripts,
+  DHT, PEX, LPD or port forwarding. The payload budget is checked before and
+  during transfer. It is not a wire-level quota. Failed candidates back off
+  exponentially. A foreground helper is supervised through a pipe so that it
+  terminates if the worker dies.
+- The worker serializes transactions using SQLite and a process lock. During
+  publication, mutating RPC requests are fenced for the session. Reads remain
+  available. The worker stops the original, exchanges the directories, checks
+  the new torrent and persists its metadata and resume state before detaching
+  the old entry. The old entry remains registered until this durable decision.
+  Replacing a torrent changes its ID and resets lifetime statistics.
+- Restart the same worker and daemon to recover. Before the verified decision
+  the worker restores the original. Afterwards it finishes the update. The
+  daemon holds the two hashes paused during startup while a fence exists.
+  If ownership or identity is unclear, stop both services and preserve the
+  configuration, journal, fence and both directories for investigation.
+  Never remove the fence to force progress. A blocked recovery can keep
+  session writes unavailable. Power-loss behavior has not been validated.
+- Successful backups remain under `.topic-*/` in the managed directory.
+  The default retention of zero disables automatic deletion. A positive
+  `retention_seconds` explicitly permits deleting unchanged recorded backups
+  after expiry. At `max_backups` the worker pauses new staging until space is
+  released. Keep an independent backup of important data.
+
+## Isolated tests
+
+```sh
+TR_TEST_DAEMON="$PWD/build/daemon/transmission-daemon" python3 -B extras/topic-updates/test_worker.py -v
+```
+
+The suite uses ephemeral configuration directories, a local web seed,
+synthetic private metadata and loopback RPC. No existing daemon is required.

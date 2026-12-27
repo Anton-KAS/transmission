@@ -628,6 +628,24 @@ Invalid parameters and corrupt metainfo produce RPC errors.
 A match only identifies a possible topic. Never treat it as proof of
 authenticity or as permission to contact a host or replace files.
 
+### 3.10 Subscribing to a topic (experimental fork extension)
+
+When `session_get.topic_updates` is true the daemon recognizes the worker
+configuration and provider rules. This flag does not check worker liveness.
+Use `torrent_topic_add` with the ordinary `torrent_add` parameters and exactly
+one topic URL in `filename` or a base64 torrent in `metainfo`. Select the
+worker's managed directory. A topic URL must already have a trusted inbox
+entry. Without an entry a file starts with a pending binding. See the
+[worker contract](../extras/topic-updates/README.md) for source requirements.
+
+On success a new torrent returns `torrent_added` and an existing torrent
+newly subscribed by hash returns `hash_string`. Remove its reserved
+`topic/...` label to unsubscribe. For a one-time URL add the Web UI sends
+`topic_updates: false` on `torrent_add`, which allows resolving configured
+topic URLs from the inbox. Omit the field for normal URL semantics.
+During publication the daemon rejects concurrent mutating RPC calls with
+a system error. Read requests remain available.
+
 ## 4  Session requests
 ### 4.1 Session parameters
 | Key | Value Type | Description

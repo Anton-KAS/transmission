@@ -20,6 +20,7 @@
 #include <fmt/format.h>
 
 #include "libtransmission/transmission.h"
+#include "libtransmission/topic-discovery.h"
 #include "libtransmission/tr-macros.h"
 
 #include "libtransmission/announcer.h"
@@ -1024,6 +1025,13 @@ void tr_torrent::init(tr_ctor const& ctor)
                     fmt::arg("error", error.message()),
                     fmt::arg("error_code", error.code())));
         }
+    }
+
+    if (auto const fence = libtransmission::topic_fence(session->configDir()); fence &&
+        (fence->size() != 144 || std::string_view{ *fence }.substr(64, 40) == info_hash_string().sv() ||
+         std::string_view{ *fence }.substr(104) == info_hash_string().sv()))
+    {
+        start_when_stable_ = false;
     }
 
     torrent_announcer = session->announcer_->addTorrent(this, &tr_torrent::on_tracker_response);

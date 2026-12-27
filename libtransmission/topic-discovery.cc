@@ -64,6 +64,42 @@ bool valid_prefix(std::string_view s)
 }
 } // namespace
 
+std::string read_topic_file(std::string_view path, size_t limit)
+{
+    auto const info = tr_sys_path_get_info(tr_pathbuf{ path });
+    if (!info || !info->isFile() || info->size == 0 || info->size > limit)
+    {
+        return {};
+    }
+    auto const fd = tr_sys_file_open(tr_pathbuf{ path }, TR_SYS_FILE_READ, 0);
+    if (fd == TR_BAD_SYS_FILE)
+    {
+        return {};
+    }
+    auto bytes = std::string(static_cast<size_t>(info->size) + 1U, '\0');
+    auto count = uint64_t{};
+    auto const ok = tr_sys_file_read(fd, bytes.data(), bytes.size(), &count);
+    tr_sys_file_close(fd);
+    if (!ok || count != info->size)
+    {
+        return {};
+    }
+    bytes.pop_back();
+    return bytes;
+}
+
+std::optional<std::string> topic_fence(std::string_view config_dir)
+{
+    auto const path = tr_pathbuf{ config_dir, "/topic-commit.lock"sv };
+    auto error = tr_error{};
+    if (!tr_sys_path_exists(path, &error) && !error)
+    {
+        return std::nullopt;
+    }
+    // A malformed or unreadable fence must still block writes.
+    return read_topic_file(path.sv(), 144);
+}
+
 TopicRules TopicRules::load(std::string_view config_dir)
 {
     auto const path = tr_pathbuf{ config_dir, "/topic-providers.json"sv };

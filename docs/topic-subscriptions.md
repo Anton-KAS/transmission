@@ -1,6 +1,11 @@
 # Follow updates to a torrent topic
 
-Tracking issue #6. The draft implements offline recognition and structural preview. The remaining sections describe the proposed opt-in workflow. The daemon will own subscriptions and work with the browser closed. Preserve normal adds and older clients throughout.
+Tracking issue #6. Draft #9 includes offline preview and an experimental
+opt-in [worker and Web UI](../extras/topic-updates/README.md) for a dedicated
+daemon. The worker monitors trusted local metadata or a configured HTTPS
+resolver. It can publish verified additions and recover interrupted exchanges.
+See the linked setup guide for the implemented scope and deployment limits.
+The architecture and user experience below describe the longer-term design.
 
 ## What Transmission downloads
 
@@ -12,7 +17,7 @@ With two 32,768-byte episodes the addition starts on a piece boundary and
 only 25,304 bytes are needed. Both cases were tested with an isolated daemon
 and a local web seed. The preview itself performs no transfers.
 
-## Architecture
+## Target architecture
 
 See the [comparison and design decision](topic-update-architecture.md) for alternatives, upstream references, failure boundaries and release gates.
 
@@ -20,7 +25,7 @@ See the [comparison and design decision](topic-update-architecture.md) for alter
 - A background transport enforces provider and proxy policy. A bundled offline helper parses untrusted data without access to torrents or user files. Independently validate the topic and hash against trusted evidence. Feeds work without a snapshot. A snapshot may assist discovery only.
 - The engine alone controls file reuse, verification, publication and rollback. Separate monitoring support from publication support on each platform.
 
-## User experience
+## Target user experience
 
 Paste a topic link or select a torrent in Add. Show the provider, topic, destination, start option and an unchecked **Download updates automatically** box per eligible item. Support one-time adds. Never ask for a forum ID. An unknown link remains pending until resolved, with an explicit reason and cancellation. Retry on new feed generations and manual check. Offer to supply a matching file without losing the subscription. Some topics may never appear. A file can start immediately. Preserve a requested subscription even when discovery is pending. Allow binding, checking, pausing and removing a subscription from the inspector without deleting data. Never match by title.
 
@@ -79,4 +84,4 @@ Isolated experiments informed this design. They exercised a separate RPC control
 - Renamed, reordered files with shared boundaries reused verified pieces. A boundary can require extra bytes. The tested ext4 volume rejected reflink. Independent copies preserved originals. A failed transfer could leave RPC error zero.
 - Two renames exposed a gap. A Linux directory exchange passed 5,000 swaps with a pinned directory reader. Separate path opens can observe different versions. Seven crash states converged after repeated forced restarts. A lost download path required restoration. Power loss and other filesystems remain untested.
 
-Keep automatic publication off until integrated tests cover feed-only startup, outage and recovery, provider changes, untrusted inputs, race conditions, disk full, rollback, forced termination at each transition, repeated recovery, script suppression and a browser-closed end-to-end update. Use synthetic fixtures in public CI. No live credentials, routes, production paths or provider-specific defaults.
+Keep general-purpose automatic publication disabled until integrated tests cover feed-only startup, outage and recovery, provider changes, untrusted inputs, race conditions, disk full, rollback, forced termination at each transition, repeated recovery, script suppression and a browser-closed end-to-end update. Use synthetic fixtures in public CI. No live credentials, routes, production paths or provider-specific defaults.
