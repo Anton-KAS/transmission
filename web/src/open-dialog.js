@@ -4,8 +4,9 @@
    License text can be found in the licenses/ folder. */
 
 import { AlertDialog } from './alert-dialog.js';
-import { Formatter } from './formatter.js';
-import { getErrorMessage, RPC } from './remote.js';
+import { DestinationPicker } from './destination-picker.js';
+import { useDownloadFolders } from './download-folders.js';
+import { getErrorMessage } from './remote.js';
 import { createDialogContainer, makeUUID } from './utils.js';
 
 // iPadOS can report a desktop Mac user agent, so also check for touch support.
@@ -16,6 +17,24 @@ const is_apple_touch =
 // https://github.com/transmission/transmission/pull/6320#issuecomment-1896968904
 // https://caniuse.com/input-file-accept
 const can_use_input_accept = !is_apple_touch;
+
+function readTorrent(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener('error', () =>
+      reject(new Error(`Cannot read ${file.name}`)),
+    );
+    reader.addEventListener('load', () => {
+      const [, metainfo] = reader.result.split(',');
+      if (!metainfo) {
+        reject(new Error(`Empty torrent file: ${file.name}`));
+        return;
+      }
+      resolve({ file, name: file.name, params: { metainfo } });
+    });
+    reader.readAsDataURL(file);
+  });
+}
 
 export class OpenDialog extends EventTarget {
   constructor(controller, remote, url = '', files = null) {
@@ -31,13 +50,13 @@ export class OpenDialog extends EventTarget {
     if (files) {
       this.elements.file_input.files = files;
     }
-    this._updateFreeSpaceInAddDialog();
+
     this.elements.url_input.focus();
   }
 
   close() {
     if (!this.closed) {
-      clearInterval(this.interval);
+      this.picker.close();
 
       this.elements.root.remove();
       this.dispatchEvent(new Event('close'));
@@ -53,86 +72,84 @@ export class OpenDialog extends EventTarget {
     this.close();
   }
 
-  _updateFreeSpaceInAddDialog() {
-    const path = this.elements.folder_input.value;
-    this.remote.getFreeSpace(path, (dir, bytes) => {
-      if (!this.closed) {
-        this.elements.freespace.textContent =
-          bytes > 0 ? `${Formatter.size(bytes)} Free` : '';
-      }
-    });
-  }
-
-  _onConfirm() {
-    const { controller, elements, remote } = this;
-    const { file_input, folder_input, start_input, url_input } = elements;
+  async _onConfirm() {
+    const { controller, elements, remote, picker } = this;
+    const { file_input, start_input, url_input } = elements;
     const paused = !start_input.checked;
-    const destination = folder_input.value.trim();
-
-    for (const file of file_input.files) {
-      const reader = new FileReader();
-      reader.addEventListener('load', (e) => {
-        const contents = e.target.result;
-        const key = 'base64,';
-        const index = contents.indexOf(key);
-        if (index === -1) {
-          return;
+    const files = [...file_input.files];
+    elements.message.textContent = '';
+    const urls = url_input.value
+      .split('\n')
+      .map((url) => url.trim())
+      .filter(Boolean);
+    const showError = (heading, message) =>
+      controller.setCurrentPopup(new AlertDialog({ heading, message }));
+    const failures = [];
+    const prepare = async () => {
+      const items = [];
+      const results = await Promise.allSettled(
+        files.map((file) => readTorrent(file)),
+      );
+      for (const result of results) {
+        if (result.status === 'fulfilled') {
+          items.push(result.value);
+        } else {
+          failures.push(result.reason.message);
         }
-        const o = {
-          id: 'webui',
-          jsonrpc: RPC._JsonRpcVersion,
-          method: 'torrent_add',
-          params: {
-            download_dir: destination,
-            metainfo: contents.slice(Math.max(0, index + key.length)),
-            paused,
-          },
-        };
-        remote.sendRequest(o, (response) => {
+      }
+      for (const url of urls) {
+        items.push({ name: url, params: { filename: url } });
+      }
+      if (items.length === 0 && failures.length > 0) {
+        throw new Error(failures.join('\n'));
+      }
+      return items;
+    };
+    const send = ({ name, params }, destination) => {
+      return remote.addTorrent(
+        { ...params, download_dir: destination, paused },
+        (response) => {
           const message = getErrorMessage(response);
           if (message !== null) {
-            alert(`Error adding "${file.name}": ${message}`);
-            controller.setCurrentPopup(
-              new AlertDialog({
-                heading: `Error adding "${file.name}"`,
-                message,
-              }),
-            );
+            const heading = `Error adding "${name}"`;
+            if (useDownloadFolders) {
+              // Replacing the picker now would cancel other items awaiting a retry.
+              failures.push(`${heading}: ${message}`);
+            } else {
+              showError(heading, message);
+            }
           }
-        });
-      });
-      reader.readAsDataURL(file);
-    }
-
-    let url = url_input.value.trim();
-    if (url.length > 0) {
-      if (/^[\da-f]{40}$/i.test(url)) {
-        url = `magnet:?xt=urn:btih:${url}`;
-      }
-      const o = {
-        id: 'webui',
-        jsonrpc: RPC._JsonRpcVersion,
-        method: 'torrent_add',
-        params: {
-          download_dir: destination,
-          filename: url,
-          paused,
         },
-      };
-      remote.sendRequest(o, (payload) => {
-        const message = getErrorMessage(payload);
-        if (message !== null) {
-          controller.setCurrentPopup(
-            new AlertDialog({
-              heading: `Error adding "${url}"`,
-              message,
-            }),
-          );
+      );
+    };
+    const restorePending = (pending) => {
+      const transfer = new DataTransfer();
+      const links = [];
+      for (const { file, name } of pending) {
+        if (file) {
+          transfer.items.add(file);
+        } else {
+          links.push(name);
         }
-      });
+      }
+      file_input.files = transfer.files;
+      url_input.value = links.join('\n');
+    };
+    try {
+      if (await picker.submit(prepare, send, restorePending)) {
+        this.close();
+        if (failures.length > 0) {
+          showError('Could not add some torrents', failures.join('\n'));
+        }
+      } else if (!this.closed) {
+        elements.message.textContent = failures.join('\n');
+      }
+    } catch (error) {
+      if (!this.closed) {
+        elements.message.textContent = error.message;
+        file_input.focus();
+      }
     }
-
-    this._onDismiss();
   }
 
   _create(url) {
@@ -140,6 +157,7 @@ export class OpenDialog extends EventTarget {
     const { confirm, root, heading, workarea } = elements;
 
     root.classList.add('open-torrent');
+    elements.message.setAttribute('role', 'alert');
     heading.textContent = 'Add Torrents';
     confirm.textContent = 'Add';
 
@@ -166,33 +184,26 @@ export class OpenDialog extends EventTarget {
     label.textContent = 'Or enter a URL:';
     workarea.append(label);
 
-    input = document.createElement('input');
-    input.type = 'url';
+    if (url.includes('\n')) {
+      label.textContent = 'URLs (one per line):';
+      input = document.createElement('textarea');
+      input.addEventListener('keyup', (event) => event.stopPropagation());
+    } else {
+      input = document.createElement('input');
+      input.type = 'url';
+    }
     input.id = input_id;
     input.value = url;
     workarea.append(input);
     elements.url_input = input;
 
-    input_id = makeUUID();
-    label = document.createElement('label');
-    label.id = 'add-dialog-folder-label';
-    label.for = input_id;
-    label.textContent = 'Destination folder: ';
-    workarea.append(label);
-
-    const freespace = document.createElement('span');
-    freespace.id = 'free-space-text';
-    label.append(freespace);
-    workarea.append(label);
-    elements.freespace = freespace;
-
-    input = document.createElement('input');
-    input.type = 'text';
-    input.id = 'add-dialog-folder-input';
-    input.addEventListener('change', () => this._updateFreeSpaceInAddDialog());
-    input.value = this.controller.session_properties.download_dir;
-    workarea.append(input);
-    elements.folder_input = input;
+    this.picker = new DestinationPicker(
+      elements,
+      this.remote,
+      this.controller.session_properties.download_dir,
+      'add-dialog-folder-input',
+      'Destination folder:',
+    );
 
     const checkarea = document.createElement('div');
     workarea.append(checkarea);

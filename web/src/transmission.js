@@ -4,6 +4,7 @@
 
 import { AboutDialog } from './about-dialog.js';
 import { ContextMenu } from './context-menu.js';
+import { useDownloadFolders } from './download-folders.js';
 import { Formatter } from './formatter.js';
 import { Inspector } from './inspector.js';
 import { MoveDialog } from './move-dialog.js';
@@ -756,27 +757,29 @@ export class Transmission extends EventTarget {
   }
 
   _drop(event_) {
-    const paused = !this.shouldAddedTorrentsStart();
-
     if (!event_.dataTransfer || !event_.dataTransfer.types) {
       return true;
     }
 
-    const type = event_.dataTransfer.types.findLast((t) =>
-      ['text/uri-list', 'text/plain'].includes(t),
-    );
-    for (const uri of event_.dataTransfer
-      .getData(type)
-      .split('\n')
-      .map((string) => string.trim())
-      .filter((string) => Transmission._isValidURL(string))) {
-      this.remote.addTorrentByUrl(uri, paused);
+    const { dataTransfer } = event_;
+    const { files } = dataTransfer;
+    const readLinks = (type) =>
+      dataTransfer
+        .getData(type)
+        .split('\n')
+        .map((string) => string.trim())
+        .filter((string) => Transmission._isValidURL(string));
+    const links = readLinks('text/uri-list');
+    const urls = links.length > 0 ? links : readLinks('text/plain');
+    if (!useDownloadFolders) {
+      const paused = !this.shouldAddedTorrentsStart();
+      for (const uri of urls) {
+        this.remote.addTorrent({ filename: uri, paused });
+      }
     }
-
-    const { files } = event_.dataTransfer;
-
-    if (files.length > 0) {
-      this.setCurrentPopup(new OpenDialog(this, this.remote, '', files));
+    const url = useDownloadFolders ? urls.join('\n') : '';
+    if (files.length > 0 || url) {
+      this.setCurrentPopup(new OpenDialog(this, this.remote, url, files));
     }
     event_.preventDefault();
     return false;

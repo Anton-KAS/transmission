@@ -3,6 +3,7 @@
    License text can be found in the licenses/ folder. */
 
 import { AlertDialog } from './alert-dialog.js';
+import { useDownloadFolders } from './download-folders.js';
 
 export const RPC = {
   _DaemonVersion: 'version',
@@ -52,7 +53,7 @@ export class Remote {
     }
 
     let response_argument = null;
-    fetch(RPC._Root, {
+    return fetch(RPC._Root, {
       body: JSON.stringify(data),
       headers,
       method: 'POST',
@@ -81,13 +82,20 @@ export class Remote {
           this._connection_alert = null;
           this._controller._initializeTorrents();
         }
+        return response_argument;
       })
       .catch((error) => {
         if (error.message === Remote._SessionHeader) {
           // copy the session header and try again
           this._session_id = error.header;
-          this.sendRequest(data, callback, context);
-          return;
+          // The picker must revalidate the original selection before retrying.
+          if (
+            useDownloadFolders &&
+            ['torrent_add', 'torrent_set_location'].includes(data.method)
+          ) {
+            return response_argument;
+          }
+          return this.sendRequest(data, callback, context);
         }
         console.trace(error);
         this._controller.togglePeriodicSessionRefresh(false);
@@ -98,6 +106,7 @@ export class Remote {
             'Could not connect to the server. You may need to reload the page to reconnect.',
         });
         this._controller.setCurrentPopup(this._connection_alert);
+        return null;
       });
   }
 
@@ -222,7 +231,7 @@ export class Remote {
       method,
       params,
     };
-    this.sendRequest(o, callback, context);
+    return this.sendRequest(o, callback, context);
   }
 
   sendTorrentActionRequests(method, torrent_ids, callback, context) {
@@ -243,7 +252,7 @@ export class Remote {
   }
 
   moveTorrents(torrent_ids, new_location, callback, context) {
-    this.sendTorrentSetRequests(
+    return this.sendTorrentSetRequests(
       'torrent_set_location',
       torrent_ids,
       {
@@ -290,21 +299,22 @@ export class Remote {
       context,
     );
   }
-  addTorrentByUrl(url, options) {
-    if (/^[\da-f]{40}$/i.test(url)) {
-      url = `magnet:?xt=urn:btih:${url}`;
+  addTorrent(params, callback) {
+    if (params.filename && /^[\da-f]{40}$/i.test(params.filename)) {
+      params = {
+        ...params,
+        filename: `magnet:?xt=urn:btih:${params.filename}`,
+      };
     }
-    const o = {
-      jsonrpc: RPC._JsonRpcVersion,
-      method: 'torrent_add',
-      params: {
-        filename: url,
-        paused: options.paused,
+    return this.sendRequest(
+      {
+        id: 'webui',
+        jsonrpc: RPC._JsonRpcVersion,
+        method: 'torrent_add',
+        params,
       },
-    };
-    this.sendRequest(o, () => {
-      this._controller.refreshTorrents();
-    });
+      callback ?? (() => this._controller.refreshTorrents()),
+    );
   }
   savePrefs(params) {
     const o = {

@@ -1616,6 +1616,7 @@ dialog {
 }
 
 .dialog-workarea {
+  min-width: 0;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -1643,6 +1644,196 @@ dialog {
   font-weight: normal;
   margin-left: auto;
   padding-left: 10px;
+}
+
+/// DOWNLOAD FOLDER PICKER
+.destination-label {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.destination-picker {
+  margin-bottom: 15px;
+}
+
+.destination-field {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+
+  input[type='text'] {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+}
+
+// Reserve the same space before selection and after a long path is chosen.
+.destination-field.with-path {
+  align-content: flex-start;
+  min-height: calc(49px + 1.1em);
+}
+
+.destination-list,
+.destination-preview {
+  position: absolute;
+  z-index: 1;
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--color-bg-popup);
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+}
+
+.destination-list {
+  top: calc(100% + 5px);
+  overflow: auto;
+  padding: 4px;
+}
+
+.destination-list.above {
+  top: auto;
+  bottom: calc(100% + 5px);
+}
+
+.destination-trigger,
+.destination-option {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 4px;
+  display: flex;
+  gap: 8px;
+  font: inherit;
+  align-items: center;
+  text-align: left;
+  min-width: 0;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.destination-trigger {
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+
+  &:first-child {
+    flex: 1;
+    min-height: 44px;
+  }
+
+  svg {
+    flex: none;
+    margin-left: auto;
+  }
+
+  &[aria-expanded='true'] {
+    outline: 2px solid var(--blue-300);
+
+    svg {
+      transform: rotate(180deg);
+    }
+  }
+}
+
+.destination-field svg {
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+}
+
+.destination-option {
+  width: 100%;
+  min-height: 38px;
+  outline-offset: -2px;
+
+  &:hover,
+  &:focus-visible,
+  &[aria-selected='true'] {
+    background: var(--color-bg-selected);
+    color: var(--color-fg-selected);
+  }
+
+  &[aria-selected='true'] {
+    box-shadow: inset 3px 0 currentColor;
+  }
+}
+
+.destination-name,
+.destination-path {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.destination-name:has(+ .destination-path) {
+  flex-shrink: 0;
+  max-width: 75%;
+}
+
+.destination-path {
+  white-space: pre;
+  flex: 1;
+  font-size: 0.85em;
+  line-height: 1.25;
+  opacity: 0.8;
+}
+
+.destination-name + .destination-path {
+  text-align: right;
+}
+
+.destination-field > .destination-path {
+  flex-basis: 100%;
+  cursor: help;
+}
+
+.destination-preview {
+  display: none;
+  top: 100%;
+  padding: 8px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.destination-list:not([hidden], .above) ~ .destination-preview {
+  top: auto;
+  bottom: 100%;
+}
+
+.destination-list:not([hidden]) ~ .destination-preview {
+  pointer-events: none;
+}
+
+.destination-info {
+  padding: 0 8px;
+  cursor: help;
+}
+
+.destination-list:has(:focus-visible, :active) ~ .destination-preview,
+.destination-info:focus + .destination-preview,
+.destination-path:focus + .destination-preview {
+  display: block;
+}
+
+.dialog-buttons button:disabled {
+  opacity: 0.5;
+}
+
+@include viewport-small {
+  .destination-option {
+    flex-wrap: wrap;
+    padding-block: 6px;
+    row-gap: 2px;
+  }
+
+  .destination-name + .destination-path {
+    flex-basis: 100%;
+    text-align: left;
+  }
 }
 
 /// OPEN TORRENT DIALOG
@@ -1717,7 +1908,7 @@ dialog {
 
 /// UPLOAD DIALOG
 
-#free-space-text {
+.destination-space {
   display: inline-block;
   font-size: smaller;
   font-style: italic;
