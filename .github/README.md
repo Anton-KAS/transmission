@@ -38,7 +38,7 @@ npm --prefix web run build:folders -- --kas
 
 CMake writes `build/kas/kas-version.json` and rebuilds the standard UI when installing Web assets. Use `-DKAS_SUITE=noble` (default) or `--suite noble` with the generator to select the Ubuntu suite. Without the KAS flags, ordinary builds keep the upstream version and require no release manifest.
 
-Increment `kas` once per published application release and reset `packaging` to 1. For a packaging-only revision increment just `packaging`. On a new upstream base reset both to 1. Before publishing, run `node release/version.mjs --previous path/to/previous-kas.json` with the last published revision of `release/kas.json` to verify the transition. Run `node --test release/version.test.mjs` with `dpkg` installed to include Debian ordering checks.
+Increment `kas` once per published application release and reset `packaging` to 1. For a packaging-only revision increment just `packaging`. On a new upstream base reset both to 1. Before publishing, run `node release/version.mjs --previous path/to/previous-kas.json` with the last published revision of `release/kas.json` to verify the transition. Run `node --test release/version.test.mjs` with `dpkg` installed to include Debian ordering checks. With tests, daemon and utilities enabled, run `ctest --test-dir build/kas -R ^kas- --output-on-failure` to also check the built daemon, startup log and RPC client on Unix.
 
 ## Try the Web UI locally
 
