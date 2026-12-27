@@ -1678,8 +1678,7 @@ dialog {
 }
 
 .destination-list,
-.destination-preview,
-.destination-detail {
+.destination-preview {
   position: absolute;
   z-index: 1;
   width: 100%;
@@ -1791,8 +1790,7 @@ dialog {
   cursor: help;
 }
 
-.destination-preview,
-.destination-detail {
+.destination-preview {
   display: none;
   top: 100%;
   padding: 8px;
@@ -1801,12 +1799,12 @@ dialog {
   user-select: text;
 }
 
-.destination-list:not(.above) + .destination-preview {
+.destination-list:not([hidden], .above) ~ .destination-preview {
   top: auto;
   bottom: 100%;
 }
 
-.destination-preview {
+.destination-list:not([hidden]) ~ .destination-preview {
   pointer-events: none;
 }
 
@@ -1815,9 +1813,9 @@ dialog {
   cursor: help;
 }
 
-.destination-list:has(:focus-visible, :active) + .destination-preview,
-.destination-info:focus + .destination-detail,
-.destination-path:focus + .destination-detail {
+.destination-list:has(:focus-visible, :active) ~ .destination-preview,
+.destination-info:focus + .destination-preview,
+.destination-path:focus + .destination-preview {
   display: block;
 }
 

@@ -47,7 +47,7 @@ function fitPaths(entries) {
         continue;
       }
       path.tabIndex = 0;
-      field.querySelector('.destination-detail').before(path);
+      field.querySelector('.destination-preview').before(path);
     }
     // Two paths can differ only in the portion hidden by the ellipsis.
     const format = (text) => {
@@ -99,13 +99,26 @@ export class DestinationPicker {
     list.role = 'listbox';
     list.ariaLabel = labelText;
     this.preview.ariaHidden = 'true';
+    for (const type of ['focusin', 'pointerdown', 'click']) {
+      list.addEventListener(type, ({ target }) => {
+        const option = target.closest('.destination-option');
+        if (!option) {
+          return;
+        }
+        if (type === 'click') {
+          this.select(option);
+          trigger.focus();
+          this.freeSpace();
+        } else {
+          this.preview.textContent = option.value;
+        }
+      });
+    }
     trigger.ariaHasPopup = 'listbox';
     trigger.setAttribute('aria-controls', list.id);
     trigger.addEventListener('click', () => {
+      trigger.focus();
       this.toggle(list.hidden);
-      if (list.hidden) {
-        trigger.focus();
-      }
     });
     // Keep focus inside the picker until the click selects an option.
     panel.addEventListener('mousedown', (event) => {
@@ -242,7 +255,8 @@ export class DestinationPicker {
     const { field, input, list, trigger } = this;
     const { restricted, folders, display } = config;
     const path = this.selected?.value;
-    const keep = this.config?.restricted === restricted && folders.has(path);
+    const sameMode = this.config?.restricted === restricted;
+    let selected = null;
     this.config = config;
     this.observer.disconnect();
     field.replaceChildren();
@@ -268,36 +282,23 @@ export class DestinationPicker {
       option.tabIndex = -1;
       option.value = folder.path;
       option.ariaSelected = 'false';
-      const preview = () => {
-        this.preview.textContent = folder.path;
-      };
-      option.addEventListener('focus', preview);
-      option.addEventListener('pointerdown', preview);
-      option.addEventListener('click', () => {
-        this.select(option);
-        trigger.focus();
-        this.freeSpace();
-      });
+      if (sameMode && folder.path === path) {
+        selected = option;
+      }
       this.fill(option, folder);
       list.append(option);
     }
-    this.select(
-      keep ? list.children[folders.get(path).index - 1] : null,
-      path && !keep,
-    );
+    this.select(selected, path && !selected);
     this.freeSpace();
   }
 
   select(option, removed = false) {
-    if (this.selected) {
-      this.selected.ariaSelected = 'false';
-    }
+    this.selected?.setAttribute('aria-selected', 'false');
     this.selected = option;
     if (option) {
       option.ariaSelected = 'true';
       this.input.value = option.value;
-    }
-    if (removed) {
+    } else if (removed) {
       this.input.value = '';
     }
     this.status.textContent = removed
@@ -321,22 +322,18 @@ export class DestinationPicker {
     const folder = this.config.folders.get(option.value);
     this.fill(trigger, folder);
     trigger.append(arrow);
-    const detail = element('span', 'destination-detail', folder.path);
     if (this.config.display === 'label_and_path') {
       const path = trigger.querySelector('.destination-path');
       path.role = 'note';
       path.ariaLabel = folder.path;
-      detail.ariaHidden = 'true';
-      field.append(path, detail);
+      this.preview.before(path);
     } else {
       const info = element('button', 'destination-info');
       info.append(icon.inspector());
-      info.ariaLabel = 'Show full path';
+      info.ariaLabel = `Show full path: ${folder.path}`;
       info.title = folder.path;
       info.addEventListener('click', () => info.focus());
-      detail.id = makeUUID();
-      info.setAttribute('aria-describedby', detail.id);
-      field.append(info, detail);
+      this.preview.before(info);
     }
   }
 
@@ -375,23 +372,25 @@ export class DestinationPicker {
       const active = this.selected ?? this.list.firstElementChild;
       active.focus();
       active.scrollIntoView({ block: 'nearest' });
+    } else {
+      this.preview.textContent = this.selected?.value ?? '';
     }
   }
 
   keyDown(event) {
     const { key, target } = event;
-    if (target === this.input) {
+    const { list, trigger } = this;
+    if (
+      target === this.input ||
+      (key === 'Escape' && list.hidden && (target === trigger || this.failed))
+    ) {
       return;
     }
-    const { list, trigger } = this;
+    event.stopPropagation();
     if (key === 'Escape') {
-      if ((list.hidden && target === trigger) || this.failed) {
-        return;
-      }
       this.toggle(false);
       trigger.focus();
     } else {
-      event.stopPropagation();
       const next = {
         ArrowDown: target.nextElementSibling ?? list.firstElementChild,
         ArrowUp: target.previousElementSibling ?? list.lastElementChild,
@@ -408,7 +407,6 @@ export class DestinationPicker {
       }
     }
     event.preventDefault();
-    event.stopPropagation();
   }
 
   freeSpace() {
