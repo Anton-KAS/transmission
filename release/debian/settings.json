@@ -1,0 +1,8 @@
+{
+    "download-dir": "/var/lib/transmission-daemon/downloads",
+    "rpc-bind-address": "127.0.0.1",
+    "rpc-whitelist-enabled": true,
+    "rpc-whitelist": "127.0.0.1",
+    "rpc-password": "{!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+    "rpc-authentication-required": true
+}

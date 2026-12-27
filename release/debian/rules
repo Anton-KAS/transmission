@@ -1,0 +1,43 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all optimize=-lto
+export DEB_CXXFLAGS_MAINT_APPEND = -g0
+export DEB_BUILD_OPTIONS += noautodbgsym
+export npm_config_offline = true
+export npm_config_cache := $(abspath $(npm_config_cache))
+obj = build/noble
+
+%:
+	dh $@ --buildsystem=cmake --builddirectory=$(obj)
+
+override_dh_auto_configure:
+	dh_auto_configure -- \
+		-DKAS_BUILD=ON -DKAS_SUITE=noble -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-DNDEBUG -DCMAKE_VERBOSE_MAKEFILE=OFF \
+		-DENABLE_CLI=ON -DENABLE_DAEMON=ON -DENABLE_UTILS=ON -DENABLE_TESTS=ON \
+		-DENABLE_GTK=OFF -DENABLE_QT=OFF -DENABLE_MAC=OFF -DENABLE_NLS=OFF \
+		-DINSTALL_LIB=OFF -DINSTALL_DOC=ON -DINSTALL_WEB=ON -DREBUILD_WEB=ON \
+		-DWITH_SYSTEMD=ON -DWITH_CRYPTO=openssl -DRUN_CLANG_TIDY=OFF \
+		-DUSE_SYSTEM_EVENT2=ON -DUSE_SYSTEM_MINIUPNPC=ON -DUSE_SYSTEM_NATPMP=ON \
+		-DUSE_SYSTEM_DEFLATE=OFF -DUSE_SYSTEM_B64=OFF -DUSE_SYSTEM_UTP=OFF \
+		-DUSE_SYSTEM_DHT=OFF -DUSE_SYSTEM_PSL=OFF
+	test "$$(node -p "require('./$(obj)/kas-version.json').debianVersion")" = "$$(dpkg-parsechangelog -SVersion)"
+
+override_dh_auto_build:
+	cmake --build $(obj) --parallel $(JOBS) --target transmission-daemon transmission-cli \
+		transmission-remote transmission-create transmission-edit transmission-show transmission-web
+	cd $(obj)/web && KAS_WEB_VERSION="$$(node -p "require('../kas-version.json').display")" npm run build:folders
+
+override_dh_auto_test:
+	ctest --test-dir $(obj) -R '^kas-' --output-on-failure --no-tests=error
+
+override_dh_auto_install:
+	DESTDIR=$(CURDIR)/debian/tmp cmake --install $(obj)
+	sed -i 's/^User=transmission$$/User=debian-transmission/' debian/tmp/usr/lib/systemd/system/transmission-daemon.service
+	grep -qx 'User=debian-transmission' debian/tmp/usr/lib/systemd/system/transmission-daemon.service
+
+override_dh_installdocs:
+	dh_installdocs --link-doc=transmission-common
+
+# Use try-restart on upgrade, including when a stopped unit is enabled.
+override_dh_installsystemd:
+	dh_installsystemd --no-start --restart-after-upgrade

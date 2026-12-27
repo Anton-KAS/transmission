@@ -21,6 +21,10 @@ This fork adds an optional **download folder picker** to the [Transmission 4.1.5
 
 The picker works with the standard daemon and RPC API. **Restricted mode only affects this Web UI.** Other RPC clients can still specify any path the daemon accepts. Existing torrents keep their current locations.
 
+## Build for Ubuntu
+
+The [Noble amd64 build](../release/README.md) produces unsigned common, daemon and CLI packages with the standard UI, plus a separate folder-enabled Web archive from the same commit.
+
 ## Identify a KAS build
 
 KAS versioning is opt-in. The [release manifest](../release/kas.json) pins the upstream tag and commit, KAS release number and packaging revision. A KAS build reports its version and ten-character checkout SHA in the daemon, startup log at info level and RPC. **About** shows the Web UI and daemon builds separately. The RPC protocol version, peer ID prefix and network user agent stay compatible with upstream.

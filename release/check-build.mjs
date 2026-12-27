@@ -41,6 +41,9 @@ try {
   });
   assert.equal(info.status, 0, info.stderr);
   assert.ok(info.stdout.includes(display), info.stdout);
+  const rpc = info.stdout.match(/^ +RPC version: (\d+)$/m);
+  assert.ok(rpc, info.stdout);
+  console.log(rpc[1]);
 } finally {
   if (child.exitCode === null && child.signalCode === null) {
     child.kill('SIGTERM');
