@@ -1616,6 +1616,7 @@ dialog {
 }
 
 .dialog-workarea {
+  min-width: 0;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -1652,14 +1653,7 @@ dialog {
   justify-content: space-between;
 }
 
-.destination-space {
-  font-size: smaller;
-  font-style: italic;
-}
-
 .destination-picker {
-  position: relative;
-  min-width: 0;
   margin-bottom: 15px;
 }
 
@@ -1678,28 +1672,27 @@ dialog {
 }
 
 // Reserve the same space before selection and after a long path is chosen.
-.destination-trigger:not(input + button) {
-  min-height: 44px;
-}
-
 .destination-field.with-path {
   align-content: flex-start;
   min-height: calc(49px + 1.1em);
 }
 
-.destination-list {
+.destination-list,
+.destination-preview,
+.destination-detail {
   position: absolute;
   z-index: 1;
-  top: calc(100% + 5px);
   width: 100%;
-  max-height: 45vh;
-  overflow: auto;
   box-sizing: border-box;
   background: var(--color-bg-popup);
   border: 1px solid var(--color-border-default);
   border-radius: 6px;
+}
+
+.destination-list {
+  top: calc(100% + 5px);
+  overflow: auto;
   padding: 4px;
-  box-shadow: 0 6px 20px #0003;
 }
 
 .destination-list.above {
@@ -1709,8 +1702,8 @@ dialog {
 
 .destination-trigger,
 .destination-option {
-  background: var(--color-bg-popup);
-  color: var(--color-fg-on-popup);
+  background: transparent;
+  color: inherit;
   border: 0;
   border-radius: 4px;
   display: flex;
@@ -1719,7 +1712,6 @@ dialog {
   align-items: center;
   text-align: left;
   min-width: 0;
-  width: 100%;
   padding: 8px 10px;
   cursor: pointer;
 }
@@ -1728,33 +1720,35 @@ dialog {
   border: 1px solid var(--color-border-default);
   border-radius: 6px;
 
-  &::after {
-    content: '';
-    width: 6px;
-    height: 6px;
-    flex-shrink: 0;
-    margin: 0 2px 3px auto;
-    border: solid currentColor;
-    border-width: 0 1.5px 1.5px 0;
-    transform: rotate(45deg);
+  &:first-child {
+    flex: 1;
+    min-height: 44px;
   }
 
-  &[aria-expanded='true']::after {
-    transform: rotate(225deg);
-    margin-bottom: -3px;
+  svg {
+    flex: none;
+    margin-left: auto;
+  }
+
+  &[aria-expanded='true'] {
+    outline: 2px solid var(--blue-300);
+
+    svg {
+      transform: rotate(180deg);
+    }
   }
 }
 
-input + .destination-trigger {
-  width: auto;
-}
-
-.destination-trigger[aria-expanded='true'] {
-  outline: 2px solid var(--blue-300);
+.destination-field svg {
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
 }
 
 .destination-option {
+  width: 100%;
   min-height: 38px;
+  outline-offset: -2px;
 
   &:hover,
   &:focus-visible,
@@ -1766,22 +1760,13 @@ input + .destination-trigger {
   &[aria-selected='true'] {
     box-shadow: inset 3px 0 currentColor;
   }
-
-  &:focus-visible {
-    outline-offset: -2px;
-  }
 }
 
 .destination-name,
 .destination-path {
-  min-width: 0;
-  white-space: pre;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.destination-name {
-  white-space: nowrap;
 }
 
 .destination-name:has(+ .destination-path) {
@@ -1790,6 +1775,7 @@ input + .destination-trigger {
 }
 
 .destination-path {
+  white-space: pre;
   flex: 1;
   font-size: 0.85em;
   line-height: 1.25;
@@ -1808,37 +1794,20 @@ input + .destination-trigger {
 .destination-preview,
 .destination-detail {
   display: none;
-  position: absolute;
   top: 100%;
-  z-index: 1;
-  box-sizing: border-box;
-  width: 100%;
-  background: var(--color-bg-popup);
-  border: 1px solid var(--color-border-default);
-  border-radius: 4px;
   padding: 8px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;
 }
 
-.destination-preview {
+.destination-list:not(.above) + .destination-preview {
   top: auto;
   bottom: 100%;
+}
+
+.destination-preview {
   pointer-events: none;
-}
-
-.destination-list.above + .destination-preview {
-  top: 100%;
-  bottom: auto;
-}
-
-.destination-list:has(:focus-visible, :active) + .destination-preview {
-  display: block;
-}
-
-.destination-field:has(.destination-info) .destination-trigger {
-  flex: 1;
 }
 
 .destination-info {
@@ -1846,13 +1815,10 @@ input + .destination-trigger {
   cursor: help;
 }
 
+.destination-list:has(:focus-visible, :active) + .destination-preview,
 .destination-info:focus + .destination-detail,
 .destination-path:focus + .destination-detail {
   display: block;
-}
-
-.dialog-window > .dialog-workarea {
-  min-width: 0;
 }
 
 .dialog-buttons button:disabled {
@@ -1943,6 +1909,12 @@ input + .destination-trigger {
 }
 
 /// UPLOAD DIALOG
+
+.destination-space {
+  display: inline-block;
+  font-size: smaller;
+  font-style: italic;
+}
 
 .upload-div {
   display: none;

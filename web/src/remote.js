@@ -309,21 +309,22 @@ export class Remote {
       context,
     );
   }
-  addTorrentByUrl(url, options) {
-    if (/^[\da-f]{40}$/i.test(url)) {
-      url = `magnet:?xt=urn:btih:${url}`;
+  addTorrent(params, callback) {
+    if (params.filename && /^[\da-f]{40}$/i.test(params.filename)) {
+      params = {
+        ...params,
+        filename: `magnet:?xt=urn:btih:${params.filename}`,
+      };
     }
-    const o = {
-      jsonrpc: RPC._JsonRpcVersion,
-      method: 'torrent_add',
-      params: {
-        filename: url,
-        paused: options.paused,
+    this.sendRequest(
+      {
+        id: 'webui',
+        jsonrpc: RPC._JsonRpcVersion,
+        method: 'torrent_add',
+        params,
       },
-    };
-    this.sendRequest(o, () => {
-      this._controller.refreshTorrents();
-    });
+      callback ?? (() => this._controller.refreshTorrents()),
+    );
   }
   savePrefs(params) {
     const o = {

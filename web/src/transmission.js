@@ -773,7 +773,7 @@ export class Transmission extends EventTarget {
     if (!useDownloadFolders) {
       const paused = !this.shouldAddedTorrentsStart();
       for (const uri of urls) {
-        this.remote.addTorrentByUrl(uri, { paused });
+        this.remote.addTorrent({ filename: uri, paused });
       }
     }
     const url = useDownloadFolders ? urls.join('\n') : '';

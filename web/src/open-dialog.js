@@ -5,7 +5,7 @@
 
 import { AlertDialog } from './alert-dialog.js';
 import { DestinationPicker } from './destination-picker.js';
-import { getErrorMessage, RPC } from './remote.js';
+import { getErrorMessage } from './remote.js';
 import { createDialogContainer, makeUUID } from './utils.js';
 
 // iPadOS can report a desktop Mac user agent, so also check for touch support.
@@ -97,10 +97,7 @@ export class OpenDialog extends EventTarget {
         }
       }
       for (const url of urls) {
-        const filename = /^[\da-f]{40}$/i.test(url)
-          ? `magnet:?xt=urn:btih:${url}`
-          : url;
-        items.push({ name: url, params: { filename } });
+        items.push({ name: url, params: { filename: url } });
       }
       if (items.length === 0 && failures.length > 0) {
         throw new Error(failures.join('\n'));
@@ -108,13 +105,8 @@ export class OpenDialog extends EventTarget {
       return items;
     };
     const send = ({ name, params }, destination) => {
-      remote.sendRequest(
-        {
-          id: 'webui',
-          jsonrpc: RPC._JsonRpcVersion,
-          method: 'torrent_add',
-          params: { ...params, download_dir: destination, paused },
-        },
+      remote.addTorrent(
+        { ...params, download_dir: destination, paused },
         (response) => {
           const message = getErrorMessage(response);
           if (message !== null) {

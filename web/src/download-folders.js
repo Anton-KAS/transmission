@@ -40,18 +40,16 @@ export function parseFolders(data) {
       const label =
         item.label?.trim() || path.split(/[\\/]/).findLast(Boolean) || path;
       labels.set(label, (labels.get(label) ?? 0) + 1);
-      folders.set(path, { icon, label, path });
+      folders.set(path, { icon, index: folders.size + 1, label, path });
     }
   }
   if (data.restricted && folders.size === 0) {
     throw new Error('No download folders are configured.');
   }
   // Duplicate basenames may also have identical abbreviated paths.
-  let index = 0;
   for (const folder of folders.values()) {
-    ++index;
     if (labels.get(folder.label) > 1) {
-      folder.label = `#${index} ${folder.label}`;
+      folder.label = `#${folder.index} ${folder.label}`;
     }
   }
   return { display: data.display, folders, restricted: data.restricted };
