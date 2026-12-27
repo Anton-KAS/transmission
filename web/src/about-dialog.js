@@ -27,17 +27,23 @@ export class AboutDialog extends EventTarget {
     elements.heading.textContent = 'Transmission';
     elements.dismiss.textContent = 'Close';
 
+    if (import.meta.webVersion) {
+      const web = document.createElement('div');
+      web.textContent = `Web UI: ${import.meta.webVersion}`;
+      const daemon = document.createElement('div');
+      daemon.textContent = `Daemon: ${version_info.version} (${version_info.checksum})`;
+      elements.workarea.append(web, daemon);
+    } else {
+      const version = document.createElement('div');
+      version.classList.add('about-dialog-version-number');
+      version.textContent = version_info.version;
+      const checksum = document.createElement('div');
+      checksum.classList.add('about-dialog-version-checksum');
+      checksum.textContent = version_info.checksum;
+      elements.heading.append(version, checksum);
+    }
+
     let e = document.createElement('div');
-    e.classList.add('about-dialog-version-number');
-    e.textContent = version_info.version;
-    elements.heading.append(e);
-
-    e = document.createElement('div');
-    e.classList.add('about-dialog-version-checksum');
-    e.textContent = version_info.checksum;
-    elements.heading.append(e);
-
-    e = document.createElement('div');
     e.textContent = 'A fast and easy bitTorrent client';
     elements.workarea.append(e);
     e = document.createElement('div');

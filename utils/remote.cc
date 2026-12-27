@@ -2367,7 +2367,8 @@ namespace flush_utils
 CURL* tr_curl_easy_init(std::string* writebuf, RemoteConfig& config)
 {
     CURL* curl = curl_easy_init();
-    (void)curl_easy_setopt(curl, CURLOPT_USERAGENT, fmt::format("{:s}/{:s}", MyName, LONG_VERSION_STRING).c_str());
+    auto const user_agent = fmt::format("{:s}/{:s} ({:s})", MyName, SHORT_VERSION_STRING, VCS_REVISION);
+    (void)curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent.c_str());
     (void)curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_func);
     (void)curl_easy_setopt(curl, CURLOPT_WRITEDATA, writebuf);
     (void)curl_easy_setopt(curl, CURLOPT_HEADERDATA, &config);

@@ -19,7 +19,26 @@ This fork adds an optional **download folder picker** to the [Transmission 4.1.5
 
 [Dark theme, mobile and Set Torrent Location screenshots](https://github.com/Anton-KAS/transmission/pull/5)
 
-The daemon, native apps and RPC API are unchanged. **Restricted mode only affects this Web UI.** Other RPC clients can still specify any path the daemon accepts. Existing torrents keep their current locations.
+The picker works with the standard daemon and RPC API. **Restricted mode only affects this Web UI.** Other RPC clients can still specify any path the daemon accepts. Existing torrents keep their current locations.
+
+## Identify a KAS build
+
+KAS versioning is opt-in. The [release manifest](../release/kas.json) pins the upstream tag and commit, KAS release number and packaging revision. A KAS build reports its version and ten-character checkout SHA in the daemon, startup log at info level and RPC. **About** shows the Web UI and daemon builds separately. The RPC protocol version, peer ID prefix and network user agent stay compatible with upstream.
+
+Use a Git checkout with the upstream tag and its history, Node.js 20.10+ and CMake 3.19+ in addition to the [build prerequisites](../docs/Building-Transmission.md). For the current base, fetch the tag if missing.
+
+```sh
+git fetch --no-tags https://github.com/transmission/transmission.git refs/tags/4.1.5:refs/tags/4.1.5
+node release/version.mjs
+cmake -S . -B build/kas -DKAS_BUILD=ON
+cmake --build build/kas
+npm --prefix web ci
+npm --prefix web run build:folders -- --kas
+```
+
+CMake writes `build/kas/kas-version.json` and rebuilds the standard UI when installing Web assets. Use `-DKAS_SUITE=noble` (default) or `--suite noble` with the generator to select the Ubuntu suite. Without the KAS flags, ordinary builds keep the upstream version and require no release manifest.
+
+Increment `kas` once per published application release and reset `packaging` to 1. For a packaging-only revision increment just `packaging`. On a new upstream base reset both to 1. Before publishing, run `node release/version.mjs --previous path/to/previous-kas.json` with the last published revision of `release/kas.json` to verify the transition. Run `node --test release/version.test.mjs` with `dpkg` installed to include Debian ordering checks. With tests, daemon and utilities enabled, run `ctest --test-dir build/kas -R ^kas- --output-on-failure` to also check the built daemon, startup log and RPC client on Unix.
 
 ## Try the Web UI locally
 

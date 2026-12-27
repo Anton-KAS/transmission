@@ -11,3 +11,13 @@ add_subdirectory(interop)
 if(ENABLE_UTILS)
     add_subdirectory(utils)
 endif()
+
+if(KAS_BUILD)
+    add_test(NAME kas-versions COMMAND "${KAS_NODE}" --test "${PROJECT_SOURCE_DIR}/release/version.test.mjs")
+    if(UNIX AND ENABLE_DAEMON AND ENABLE_UTILS)
+        add_test(NAME kas-rpc-version
+            COMMAND "${KAS_NODE}" "${PROJECT_SOURCE_DIR}/release/check-build.mjs"
+                "${KAS_VERSION_FILE}" $<TARGET_FILE:${TR_NAME}-daemon> $<TARGET_FILE:${TR_NAME}-remote>)
+        set_tests_properties(kas-rpc-version PROPERTIES TIMEOUT 30)
+    endif()
+endif()
