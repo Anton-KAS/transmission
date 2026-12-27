@@ -47,6 +47,16 @@ if (values.previous !== undefined) checkNext(manifest, read(values.previous));
 if (!/^[a-z][a-z0-9]*$/.test(values.suite)) throw new Error('Invalid Ubuntu suite');
 
 const { upstream, upstreamSha, kas, packaging } = manifest;
+// Standalone Web builds don't configure CMake. Read the same release fields as update-version-h.sh.
+const source = readFileSync(new URL('CMakeLists.txt', root), 'utf8');
+const fields = Object.fromEntries(
+  Array.from(source.matchAll(/^set\(TR_VERSION_(\w+)\s+(?:"([^"]*)"|(\w+))\)/gm),
+    ([, key, quoted, value]) => [key, quoted ?? value]),
+);
+if ([fields.MAJOR, fields.MINOR, fields.PATCH].join('.') !== upstream ||
+    fields.BETA_NUMBER !== '' || fields.DEV !== 'FALSE') {
+  throw new Error('Expected stable Transmission ' + upstream + ' in CMakeLists.txt');
+}
 const forkSha = git('rev-parse', '--verify', 'HEAD^{commit}');
 if (git('rev-parse', '--verify', `refs/tags/${upstream}^{commit}`) !== upstreamSha) {
   throw new Error('Upstream tag does not match the pinned commit');
