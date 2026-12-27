@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-Transmission
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -30,6 +31,8 @@ struct TorrentUpdate
     // Indexed by candidate file, nullopt for a new file.
     std::vector<std::optional<tr_file_index_t>> original;
     std::vector<tr_piece_index_t> mixed_pieces;
+    // Whole candidate pieces touching additions, assuming all retained pieces verify.
+    uint64_t estimated_download_bytes = 0;
 };
 
 [[nodiscard]] TorrentUpdate compare_torrents(tr_torrent_metainfo const& installed, tr_torrent_metainfo const& candidate);
@@ -37,12 +40,13 @@ struct TorrentUpdate
 enum class UpdateVerification
 {
     Incompatible,
+    Cancelled,
     ReadError,
     Mismatch,
     Verified
 };
 
-// Return the number of bytes read. Zero indicates an error or cancellation.
+// Return the number of bytes read. Zero indicates a read error.
 // File indices are local to the supplied source. The verifier never opens paths.
 using UpdateReader = std::function<size_t(tr_file_index_t, uint64_t, std::byte*, size_t)>;
 
@@ -52,5 +56,6 @@ using UpdateReader = std::function<size_t(tr_file_index_t, uint64_t, std::byte*,
     tr_torrent_metainfo const& installed,
     tr_torrent_metainfo const& candidate,
     UpdateReader const& retained,
-    UpdateReader const& staged);
+    UpdateReader const& staged,
+    std::atomic<bool> const& abort_flag = { false });
 } // namespace libtransmission

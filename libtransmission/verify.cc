@@ -10,6 +10,7 @@
 #include <cstdint> // uint64_t, uint32_t
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility> // for std::move()
 #include <vector>
@@ -29,7 +30,112 @@ namespace
 {
     return std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::steady_clock::now());
 }
+
+// Both ordinary rechecks and isolated verification use the same piece walk.
+// A normal recheck needs every outcome, even after a missing file. A strict
+// check stops on the first failure without updating a live torrent.
+enum class VerifyMode
+{
+    Recheck,
+    Strict
+};
+
+template<VerifyMode Mode, typename Read, typename Checked>
+std::optional<tr_verify_worker::Result> verify_pieces(
+    tr_torrent_metainfo const& metainfo,
+    Read const& read,
+    Checked const& checked,
+    std::atomic<bool> const& abort_flag)
+{
+    using Result = tr_verify_worker::Result;
+
+    auto buffer = std::vector<std::byte>(1024U * 256U);
+    auto sha = tr_sha1{};
+    auto piece = tr_piece_index_t{};
+    auto piece_pos = uint32_t{};
+    auto outcome = Result::Verified;
+    bool readable = true;
+
+    for (tr_file_index_t file = 0; file < metainfo.file_count(); ++file)
+    {
+        auto const length = metainfo.file_size(file);
+        for (uint64_t offset = 0; offset < length;)
+        {
+            if (abort_flag)
+            {
+                return Result::Cancelled;
+            }
+            if (piece >= metainfo.piece_count())
+            {
+                return std::nullopt;
+            }
+
+            auto const left = metainfo.piece_size(piece) - piece_pos;
+            auto const size = static_cast<size_t>(std::min<uint64_t>({ length - offset, left, buffer.size() }));
+            auto n = read(file, offset, buffer.data(), size);
+            if (abort_flag)
+            {
+                return Result::Cancelled;
+            }
+            if (n == 0 || n > size)
+            {
+                if constexpr (Mode == VerifyMode::Strict)
+                {
+                    return Result::ReadError;
+                }
+                readable = false;
+                n = size;
+            }
+            else if (readable)
+            {
+                sha.add(buffer.data(), n);
+            }
+            offset += n;
+            piece_pos += static_cast<uint32_t>(n);
+            if (n == left)
+            {
+                auto const valid = readable && sha.finish() == metainfo.piece_hash(piece);
+                if (!valid)
+                {
+                    outcome = readable ? Result::Mismatch : Result::ReadError;
+                    if constexpr (Mode == VerifyMode::Strict)
+                    {
+                        return outcome;
+                    }
+                }
+                checked(piece, valid);
+                sha.clear();
+                readable = true;
+                ++piece;
+                piece_pos = 0;
+            }
+        }
+    }
+
+    if (piece != metainfo.piece_count() || piece_pos != 0)
+    {
+        return std::nullopt;
+    }
+    return outcome;
+}
 } // namespace
+
+tr_verify_worker::Result tr_verify_worker::verify_all(
+    tr_torrent_metainfo const& metainfo,
+    Reader const& read,
+    std::atomic<bool> const& abort_flag)
+{
+    if (!read || metainfo.piece_count() == 0)
+    {
+        return Result::ReadError;
+    }
+    return verify_pieces<VerifyMode::Strict>(
+               metainfo,
+               read,
+               [](tr_piece_index_t, bool) {},
+               abort_flag)
+        .value_or(Result::Mismatch);
+}
 
 void tr_verify_worker::verify_torrent(
     Mediator& verify_mediator,
@@ -39,94 +145,44 @@ void tr_verify_worker::verify_torrent(
     verify_mediator.on_verify_started();
 
     tr_sys_file_t fd = TR_BAD_SYS_FILE;
-    uint64_t file_pos = 0U;
-    uint32_t piece_pos = 0U;
-    tr_file_index_t file_index = 0U;
-    tr_file_index_t prev_file_index = ~file_index;
-    tr_piece_index_t piece = 0U;
-    auto buffer = std::vector<std::byte>(1024U * 256U);
-    auto sha = tr_sha1{};
-    auto last_slept_at = current_time_secs();
-
-    auto const& metainfo = verify_mediator.metainfo();
-    while (!abort_flag && piece < metainfo.piece_count())
+    auto const close_file = [&]()
     {
-        auto const file_length = metainfo.file_size(file_index);
-
-        /* if we're starting a new file... */
-        if (file_pos == 0U && fd == TR_BAD_SYS_FILE && file_index != prev_file_index)
-        {
-            auto const found = verify_mediator.find_file(file_index);
-            fd = !found ? TR_BAD_SYS_FILE : tr_sys_file_open(found->c_str(), TR_SYS_FILE_READ | TR_SYS_FILE_SEQUENTIAL, 0);
-            prev_file_index = file_index;
-        }
-
-        /* figure out how much we can read this pass */
-        uint64_t left_in_piece = metainfo.piece_size(piece) - piece_pos;
-        uint64_t left_in_file = file_length - file_pos;
-        uint64_t bytes_this_pass = std::min(left_in_file, left_in_piece);
-        bytes_this_pass = std::min(bytes_this_pass, uint64_t(std::size(buffer)));
-
-        /* read a bit */
         if (fd != TR_BAD_SYS_FILE)
         {
-            auto num_read = uint64_t{};
-            if (tr_sys_file_read_at(fd, std::data(buffer), bytes_this_pass, file_pos, &num_read) && num_read > 0U)
-            {
-                bytes_this_pass = num_read;
-                sha.add(std::data(buffer), bytes_this_pass);
-            }
+            tr_sys_file_close(fd);
+            fd = TR_BAD_SYS_FILE;
         }
-
-        /* move our offsets */
-        left_in_piece -= bytes_this_pass;
-        left_in_file -= bytes_this_pass;
-        piece_pos += bytes_this_pass;
-        file_pos += bytes_this_pass;
-
-        /* if we're finishing a piece... */
-        if (left_in_piece == 0U)
-        {
-            auto const has_piece = sha.finish() == metainfo.piece_hash(piece);
-            verify_mediator.on_piece_checked(piece, has_piece);
-
-            if (sleep_per_seconds_during_verify > std::chrono::milliseconds::zero())
-            {
-                /* sleeping even just a few msec per second goes a long
-                 * way towards reducing IO load... */
-                if (auto const now = current_time_secs(); last_slept_at != now)
-                {
-                    last_slept_at = now;
-                    std::this_thread::sleep_for(sleep_per_seconds_during_verify);
-                }
-            }
-
-            sha.clear();
-            ++piece;
-            piece_pos = 0U;
-        }
-
-        /* if we're finishing a file... */
-        if (left_in_file == 0U)
-        {
-            if (fd != TR_BAD_SYS_FILE)
-            {
-                tr_sys_file_close(fd);
-                fd = TR_BAD_SYS_FILE;
-            }
-
-            ++file_index;
-            file_pos = 0U;
-        }
-    }
-
-    /* cleanup */
-    if (fd != TR_BAD_SYS_FILE)
+    };
+    auto const read = [&](tr_file_index_t file, uint64_t offset, std::byte* buf, size_t size)
     {
-        tr_sys_file_close(fd);
-    }
+        if (offset == 0)
+        {
+            close_file();
+            if (auto const found = verify_mediator.find_file(file))
+            {
+                fd = tr_sys_file_open(found->c_str(), TR_SYS_FILE_READ | TR_SYS_FILE_SEQUENTIAL, 0);
+            }
+        }
+        auto n = uint64_t{};
+        return fd != TR_BAD_SYS_FILE && tr_sys_file_read_at(fd, buf, size, offset, &n) ? static_cast<size_t>(n) : 0U;
+    };
 
-    verify_mediator.on_verify_done(abort_flag);
+    auto last_slept_at = current_time_secs();
+    auto const checked = [&](tr_piece_index_t piece, bool valid)
+    {
+        verify_mediator.on_piece_checked(piece, valid);
+        if (sleep_per_seconds_during_verify > std::chrono::milliseconds::zero())
+        {
+            if (auto const now = current_time_secs(); last_slept_at != now)
+            {
+                last_slept_at = now;
+                std::this_thread::sleep_for(sleep_per_seconds_during_verify);
+            }
+        }
+    };
+    auto const result = verify_pieces<VerifyMode::Recheck>(verify_mediator.metainfo(), read, checked, abort_flag);
+    close_file();
+    verify_mediator.on_verify_done(abort_flag || !result || result == Result::Cancelled);
 }
 
 void tr_verify_worker::verify_thread_func()

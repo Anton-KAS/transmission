@@ -1752,6 +1752,7 @@ void blocklistUpdate(tr_session* session, tr_variant::Map const& /*args_in*/, st
     args_out.try_emplace(TR_KEY_status, status);
     args_out.try_emplace(TR_KEY_files_added, std::move(added));
     args_out.try_emplace(TR_KEY_size_bytes, plan.added_bytes);
+    args_out.try_emplace(TR_KEY_estimated_download_bytes, plan.estimated_download_bytes);
     args_out.try_emplace(TR_KEY_mixed_piece_count, plan.mixed_pieces.size());
     return { Error::SUCCESS, {} };
 }

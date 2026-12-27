@@ -571,12 +571,19 @@ run scripts, open payload files or register subscriptions.
 | `files_added` | array of strings | New relative paths in candidate order |
 | `size_bytes` | number | Total length of the new files |
 | `mixed_piece_count` | number | Pieces containing both retained and new bytes |
+| `estimated_download_bytes` | number | Total length of distinct candidate pieces touching new files |
 
-Only `additional_files` populates the last three fields. Other statuses return
+Only `additional_files` populates the last four fields. Other statuses return
 an empty list and zero counts. The comparison requires v1 metadata, matching
 root name and privacy, unique paths, unchanged lengths for every retained path,
 and at least one new nonempty file. A different file order is allowed.
 Changes without growth or with missing paths require manual review.
+
+The estimate assumes all new files are absent, all files are wanted and
+every piece containing only retained bytes verifies. It includes the retained
+part of shared pieces and counts a short final piece at its actual length.
+Use the native recheck result for actual remaining data. The estimate cannot
+bound network traffic or account for retries.
 
 Preview requires a piece size of at least 16 KiB and accepts up to 16,384
 files and 4 MiB of expanded file paths.

@@ -2,6 +2,21 @@
 
 Proposed for #6. Draft #9 currently implements read-only previews. This review compares code and published behavior. The recovery experiments used an isolated prototype.
 
+## Native download and verification
+
+The preview uses Transmission’s file-to-piece map to estimate the bytes in
+pieces affected by additions. The normal recheck and the strict validation
+of independent readers share a single piece hashing loop in `tr_verify_worker`.
+A recheck records each result and continues past missing files. Strict
+validation stops on the first failure and reports cancellation separately.
+
+For automatic updates, the coordinator must isolate the candidate and suppress
+publication and user scripts until commit. Run a full native recheck there.
+Use Transmission’s completion state, piece picker, transfer queues, limits
+and retry behavior to fetch missing data. Keep the existing torrent intact.
+The coordinator must never request individual ranges or maintain a second
+completion bitmap. These staging and publication steps are still pending.
+
 ## Alternatives
 
 | Design | Operation with browser closed | Failure boundary | Decision |

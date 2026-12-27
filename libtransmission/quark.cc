@@ -170,6 +170,7 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "error"sv, // rpc
     "errorString"sv, // rpc
     "error_string"sv, // rpc
+    "estimated_download_bytes"sv, // rpc
     "eta"sv, // rpc
     "etaIdle"sv, // rpc
     "eta_idle"sv, // rpc

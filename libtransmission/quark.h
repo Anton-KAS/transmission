@@ -183,6 +183,7 @@ enum // NOLINT(performance-enum-size)
     TR_KEY_error,
     TR_KEY_error_string_camel_APICOMPAT,
     TR_KEY_error_string,
+    TR_KEY_estimated_download_bytes,
     TR_KEY_eta,
     TR_KEY_eta_idle_camel_APICOMPAT,
     TR_KEY_eta_idle,

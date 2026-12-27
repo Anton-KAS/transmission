@@ -2,6 +2,16 @@
 
 Tracking issue #6. The draft implements offline recognition and structural preview. The remaining sections describe the proposed opt-in workflow. The daemon will own subscriptions and work with the browser closed. Preserve normal adds and older clients throughout.
 
+## What Transmission downloads
+
+The preview reports new file sizes separately from the estimated download.
+For example, with 16 KiB pieces, adding a 25,304-byte episode after two
+36,500-byte episodes needs 32,768 bytes when starting from verified copies.
+The first shared piece contains 7,464 bytes of the previous episode.
+With two 32,768-byte episodes the addition starts on a piece boundary and
+only 25,304 bytes are needed. Both cases were tested with an isolated daemon
+and a local web seed. The preview itself performs no transfers.
+
 ## Architecture
 
 See the [comparison and design decision](topic-update-architecture.md) for alternatives, upstream references, failure boundaries and release gates.

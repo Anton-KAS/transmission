@@ -11,6 +11,9 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -40,6 +43,22 @@ public:
         virtual void on_piece_checked(tr_piece_index_t piece, bool has_piece) = 0;
         virtual void on_verify_done(bool aborted) = 0;
     };
+
+    // Strict, synchronous verification for independent sources. Run off the session
+    // thread. Short reads are allowed, zero means read failure.
+    using Reader = std::function<size_t(tr_file_index_t, uint64_t, std::byte*, size_t)>;
+    enum class Result
+    {
+        Cancelled,
+        Verified,
+        ReadError,
+        Mismatch
+    };
+
+    [[nodiscard]] static Result verify_all(
+        tr_torrent_metainfo const& metainfo,
+        Reader const& read,
+        std::atomic<bool> const& abort_flag);
 
     tr_verify_worker() = default;
     ~tr_verify_worker();

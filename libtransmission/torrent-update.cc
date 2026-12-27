@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 
-#include "libtransmission/crypto-utils.h"
+#include "libtransmission/file-piece-map.h"
 #include "libtransmission/torrent-metainfo.h"
+#include "libtransmission/verify.h"
 
 namespace libtransmission
 {
@@ -43,6 +45,7 @@ bool index_files(tr_torrent_metainfo const& info, FileMap& files)
         }
     }
     return total != 0 && total == info.total_size() && info.piece_size() != 0 &&
+        (total - 1) / tr_block_info::BlockSize < std::numeric_limits<tr_block_index_t>::max() &&
         (total - 1) / info.piece_size() + 1 == info.piece_count();
 }
 } // namespace
@@ -82,26 +85,37 @@ TorrentUpdate compare_torrents(tr_torrent_metainfo const& installed, tr_torrent_
         result.original[iter->second] = index;
     }
 
-    // A piece needs both sources iff a change of source falls inside it.
-    auto offset = uint64_t{};
+    // File spans are in torrent order. Count each touched piece once even
+    // when several additions and retained files share the same piece.
+    auto const map = tr_file_piece_map{ candidate };
     auto previous = std::optional<bool>{};
+    auto previous_end = tr_piece_index_t{};
+    auto counted_end = tr_piece_index_t{};
     for (tr_file_index_t i = 0; i < candidate.file_count(); ++i)
     {
         if (candidate.file_size(i) == 0)
         {
             continue;
         }
+        auto const span = map.piece_span_for_file(i);
         auto const retained = result.original[i].has_value();
-        if (previous && *previous != retained && offset % candidate.piece_size() != 0)
+        if (previous && *previous != retained && span.begin < previous_end &&
+            (result.mixed_pieces.empty() || result.mixed_pieces.back() != span.begin))
         {
-            auto const piece = candidate.byte_loc(offset).piece;
-            if (result.mixed_pieces.empty() || result.mixed_pieces.back() != piece)
+            result.mixed_pieces.push_back(span.begin);
+        }
+        if (!retained)
+        {
+            auto const first = std::max(span.begin, counted_end);
+            if (first < span.end)
             {
-                result.mixed_pieces.push_back(piece);
+                result.estimated_download_bytes += candidate.block_info().byte_span_for_piece(span.end - 1).end -
+                    candidate.piece_loc(first).byte;
             }
+            counted_end = span.end;
         }
         previous = retained;
-        offset += candidate.file_size(i);
+        previous_end = span.end;
     }
     result.status = Status::AdditionalFiles;
     result.added_bytes = candidate.total_size() - installed.total_size();
@@ -112,7 +126,8 @@ UpdateVerification verify_update(
     tr_torrent_metainfo const& installed,
     tr_torrent_metainfo const& candidate,
     UpdateReader const& retained,
-    UpdateReader const& staged)
+    UpdateReader const& staged,
+    std::atomic<bool> const& abort_flag)
 {
     auto const plan = compare_torrents(installed, candidate);
     if (plan.status != TorrentUpdate::Status::AdditionalFiles)
@@ -120,39 +135,23 @@ UpdateVerification verify_update(
         return UpdateVerification::Incompatible;
     }
 
-    auto buffer = std::vector<std::byte>(256U * 1024U);
-    auto hash = tr_sha1{};
-    auto piece = tr_piece_index_t{};
-    auto used = uint32_t{};
-    for (tr_file_index_t i = 0; i < candidate.file_count(); ++i)
+    auto const read = [&](tr_file_index_t file, uint64_t offset, std::byte* buf, size_t size)
     {
-        auto const old = plan.original[i];
-        auto const& read = old ? retained : staged;
-        auto const length = candidate.file_size(i);
-        for (auto offset = uint64_t{}; offset < length;)
-        {
-            auto const left = candidate.piece_size(piece) - used;
-            auto const size = std::min<uint64_t>({ length - offset, left, buffer.size() });
-            auto const n = read ? read(old.value_or(i), offset, buffer.data(), static_cast<size_t>(size)) : 0U;
-            if (n == 0 || n > size)
-            {
-                return UpdateVerification::ReadError;
-            }
-            hash.add(buffer.data(), n);
-            offset += n;
-            used += static_cast<uint32_t>(n);
-            if (n == left)
-            {
-                if (hash.finish() != candidate.piece_hash(piece))
-                {
-                    return UpdateVerification::Mismatch;
-                }
-                hash.clear();
-                used = 0;
-                ++piece;
-            }
-        }
+        auto const old = plan.original[file];
+        auto const& source = old ? retained : staged;
+        return source ? source(old.value_or(file), offset, buf, size) : size_t{};
+    };
+    switch (tr_verify_worker::verify_all(candidate, read, abort_flag))
+    {
+    case tr_verify_worker::Result::Cancelled:
+        return UpdateVerification::Cancelled;
+    case tr_verify_worker::Result::Verified:
+        return UpdateVerification::Verified;
+    case tr_verify_worker::Result::Mismatch:
+        return UpdateVerification::Mismatch;
+    case tr_verify_worker::Result::ReadError:
+        return UpdateVerification::ReadError;
     }
-    return piece == candidate.piece_count() && used == 0 ? UpdateVerification::Verified : UpdateVerification::Mismatch;
+    return UpdateVerification::ReadError;
 }
 } // namespace libtransmission

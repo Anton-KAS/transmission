@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-Transmission
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -168,6 +169,18 @@ TEST(TorrentUpdate, rejectsAmbiguousLayouts)
     }
 }
 
+TEST(TorrentUpdate, rejectsOverflowingBlockCount)
+{
+    // 64 TiB at 16 KiB per block would require 2^32 blocks.
+    auto const data =
+        "d4:infod5:filesld6:lengthi1e4:pathl1:aeed6:lengthi70368744177663e4:pathl1:beee"
+        "4:name4:show12:piece lengthi1073741824e6:pieces1310720:"s +
+        std::string(65536 * 20, 'x') + "ee";
+    auto candidate = tr_torrent_metainfo{};
+    ASSERT_TRUE(candidate.parse_update_layout(data));
+    EXPECT_EQ(Status::Incompatible, compare_torrents(parse({ { "a", "1" } }), candidate).status);
+}
+
 TEST(TorrentUpdate, boundedLayout)
 {
     auto files = Files{};
@@ -216,6 +229,7 @@ TEST_F(TorrentUpdateRpc, preview)
     ASSERT_EQ(1U, added->size());
     EXPECT_EQ("show/b"sv, added->front().value_if<std::string_view>());
     EXPECT_EQ(1, result->value_if<int64_t>(TR_KEY_mixed_piece_count));
+    EXPECT_EQ(2, result->value_if<int64_t>(TR_KEY_estimated_download_bytes));
     auto const check_error = [](tr_variant const& bad)
     {
         ASSERT_NE(nullptr, bad.get_if<tr_variant::Map>());
@@ -226,6 +240,110 @@ TEST_F(TorrentUpdateRpc, preview)
     check_error(request(std::string(8U * 1024U * 1024U + 1U, 'A'), hash));
     check_error(request(tr_base64_encode(candidate), std::string(40, '0')));
     EXPECT_EQ(1U, session_->torrents().size());
+}
+
+class NativeUpdateTest : public SessionTest
+{
+protected:
+    void SetUp() override
+    {
+        settings()->get_if<tr_variant::Map>()->try_emplace(TR_KEY_torrent_added_verify_mode, "full"sv);
+        SessionTest::SetUp();
+    }
+};
+
+TEST_F(NativeUpdateTest, previewAgreesWithNativeRecheck)
+{
+    auto const old = Files{ { "first", std::string(36500, 'a') }, { "second", std::string(36500, 'b') } };
+    auto const next = Files{ old[1], { "empty", "" }, old[0], { "third", std::string(25304, 'c') } };
+    auto const plan = compare_torrents(parse(old), parse(next));
+    ASSERT_EQ(Status::AdditionalFiles, plan.status);
+    EXPECT_EQ(25304U, plan.added_bytes);
+    EXPECT_EQ(32768U, plan.estimated_download_bytes);
+    auto const dir = tr_pathbuf{ sandboxDir(), "/stage" };
+    for (auto const& [name, bytes] : old)
+    {
+        createFileWithContents(tr_pathbuf{ dir, "/show/", name }, std::string_view{ bytes });
+    }
+    auto ctor = tr_ctor{ session_ };
+    ASSERT_TRUE(ctor.set_metainfo(bencode(next)));
+    ctor.set_download_dir(TR_FORCE, dir.sv());
+    ctor.set_paused(TR_FORCE, true);
+    auto* const tor = createTorrentAndWaitForVerifyDone(&ctor);
+    ASSERT_NE(nullptr, tor);
+    EXPECT_EQ(plan.estimated_download_bytes, tor->left_until_done());
+    EXPECT_TRUE(tor->has_piece(3));
+    EXPECT_FALSE(tor->has_piece(4));
+
+    createFileWithContents(tr_pathbuf{ dir, "/show/third" }, std::string_view{ next.back().second });
+    blockingTorrentVerify(tor);
+    EXPECT_EQ(0U, tor->left_until_done());
+    EXPECT_FALSE(tor->is_running());
+}
+
+TEST_F(NativeUpdateTest, missingAndShortFilesDoNotHideLaterPieces)
+{
+    auto const next = Files{ { "missing", "x" },
+                             { "empty", "" },
+                             { "partial", std::string(32767, 'b') },
+                             { "last", std::string(16385, 'c') } };
+    auto const dir = tr_pathbuf{ sandboxDir(), "/stage" };
+    createFileWithContents(tr_pathbuf{ dir, "/show/partial" }, std::string_view{ next[2].second }.substr(0, 17000));
+    createFileWithContents(tr_pathbuf{ dir, "/show/last" }, std::string_view{ next[3].second });
+    auto ctor = tr_ctor{ session_ };
+    ASSERT_TRUE(ctor.set_metainfo(bencode(next)));
+    ctor.set_download_dir(TR_FORCE, dir.sv());
+    ctor.set_paused(TR_FORCE, true);
+    auto* const tor = createTorrentAndWaitForVerifyDone(&ctor);
+    ASSERT_NE(nullptr, tor);
+    EXPECT_FALSE(tor->has_piece(0));
+    EXPECT_FALSE(tor->has_piece(1));
+    EXPECT_TRUE(tor->has_piece(2));
+    EXPECT_TRUE(tor->has_piece(3));
+    EXPECT_EQ(32768U, tor->left_until_done());
+}
+
+TEST(TorrentUpdate, estimateCountsSharedPiecesOnce)
+{
+    auto const old = Files{ { "one", "a" }, { "two", "b" }, { "three", std::string(32768, 'c') } };
+    auto const next = Files{ { "a", "x" }, old[0], { "b", "y" }, old[1], old[2], { "c", "z" }, { "empty", "" } };
+    auto const plan = compare_torrents(parse(old), parse(next));
+    ASSERT_EQ(Status::AdditionalFiles, plan.status);
+    EXPECT_EQ((std::vector<tr_piece_index_t>{ 0, 2 }), plan.mixed_pieces);
+    EXPECT_EQ(3U, plan.added_bytes);
+    EXPECT_EQ(16384U + 5U, plan.estimated_download_bytes);
+    EXPECT_EQ(Result::Verified, verify_update(parse(old), parse(next), reader(old), reader(next)));
+}
+
+TEST(TorrentUpdate, cancellationDuringStagedRead)
+{
+    auto const old = Files{ { "one", std::string(16384, 'a') } };
+    auto const next = Files{ old.front(), { "two", "new" } };
+    auto cancelled = std::atomic<bool>{ false };
+    auto const cancel = [&](auto, auto, auto, auto)
+    {
+        cancelled = true;
+        return size_t{};
+    };
+    EXPECT_EQ(Result::Cancelled, verify_update(parse(old), parse(next), reader(old), cancel, cancelled));
+    EXPECT_EQ(Result::ReadError, verify_update(parse(old), parse(next), reader(old), {}));
+}
+
+TEST(TorrentUpdate, strictVerificationStopsOnReadFailure)
+{
+    auto const old = Files{ { "one", std::string(300000, 'a') } };
+    auto const next = Files{ old.front(), { "two", "new" } };
+    auto candidate = tr_torrent_metainfo{};
+    ASSERT_TRUE(candidate.parse_update_layout(bencode(next, 524288)));
+    auto calls = size_t{};
+    auto const fail = [&](auto, auto, auto, auto)
+    {
+        ++calls;
+        return size_t{};
+    };
+    EXPECT_EQ(Result::ReadError, verify_update(parse(old), candidate, fail, fail));
+    EXPECT_EQ(1U, calls);
+    EXPECT_EQ(Result::Verified, verify_update(parse(old), candidate, reader(old), reader(next)));
 }
 
 using TopicDiscovery = SandboxedTest;
