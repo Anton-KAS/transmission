@@ -5,6 +5,7 @@
 
 import { AlertDialog } from './alert-dialog.js';
 import { DestinationPicker } from './destination-picker.js';
+import { useDownloadFolders } from './download-folders.js';
 import { getErrorMessage } from './remote.js';
 import { createDialogContainer, makeUUID } from './utils.js';
 
@@ -29,7 +30,7 @@ function readTorrent(file) {
         reject(new Error(`Empty torrent file: ${file.name}`));
         return;
       }
-      resolve({ name: file.name, params: { metainfo } });
+      resolve({ file, name: file.name, params: { metainfo } });
     });
     reader.readAsDataURL(file);
   });
@@ -105,22 +106,43 @@ export class OpenDialog extends EventTarget {
       return items;
     };
     const send = ({ name, params }, destination) => {
-      remote.addTorrent(
+      return remote.addTorrent(
         { ...params, download_dir: destination, paused },
         (response) => {
           const message = getErrorMessage(response);
           if (message !== null) {
-            showError(`Error adding "${name}"`, message);
+            const heading = `Error adding "${name}"`;
+            if (useDownloadFolders) {
+              // Replacing the picker now would cancel other items awaiting a retry.
+              failures.push(`${heading}: ${message}`);
+            } else {
+              showError(heading, message);
+            }
           }
         },
       );
     };
+    const restorePending = (pending) => {
+      const transfer = new DataTransfer();
+      const links = [];
+      for (const { file, name } of pending) {
+        if (file) {
+          transfer.items.add(file);
+        } else {
+          links.push(name);
+        }
+      }
+      file_input.files = transfer.files;
+      url_input.value = links.join('\n');
+    };
     try {
-      if (await picker.submit(prepare, send)) {
+      if (await picker.submit(prepare, send, restorePending)) {
         this.close();
         if (failures.length > 0) {
-          showError('Could not read some torrent files', failures.join('\n'));
+          showError('Could not add some torrents', failures.join('\n'));
         }
+      } else if (!this.closed) {
+        elements.message.textContent = failures.join('\n');
       }
     } catch (error) {
       if (!this.closed) {

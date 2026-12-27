@@ -761,15 +761,16 @@ export class Transmission extends EventTarget {
       return true;
     }
 
-    const type = event_.dataTransfer.types.findLast((t) =>
-      ['text/uri-list', 'text/plain'].includes(t),
-    );
-    const urls = event_.dataTransfer
-      .getData(type)
-      .split('\n')
-      .map((string) => string.trim())
-      .filter((string) => Transmission._isValidURL(string));
-    const { files } = event_.dataTransfer;
+    const { dataTransfer } = event_;
+    const { files } = dataTransfer;
+    const readLinks = (type) =>
+      dataTransfer
+        .getData(type)
+        .split('\n')
+        .map((string) => string.trim())
+        .filter((string) => Transmission._isValidURL(string));
+    const links = readLinks('text/uri-list');
+    const urls = links.length > 0 ? links : readLinks('text/plain');
     if (!useDownloadFolders) {
       const paused = !this.shouldAddedTorrentsStart();
       for (const uri of urls) {

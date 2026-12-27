@@ -109,6 +109,8 @@ export class DestinationPicker {
           this.select(option);
           trigger.focus();
           this.freeSpace();
+        } else if (type === 'pointerdown') {
+          option.focus({ preventScroll: true });
         } else {
           this.preview.textContent = option.value;
         }
@@ -223,7 +225,7 @@ export class DestinationPicker {
 
   // Read files before the final configuration check. Dispatch the batch in
   // one turn so that every request uses the same explicitly chosen path.
-  async submit(prepare, send) {
+  async submit(prepare, send, restorePending) {
     const path = this.value;
     if (this.workarea.inert || path === null) {
       return false;
@@ -231,17 +233,34 @@ export class DestinationPicker {
     this.workarea.inert = true;
     this.update();
     try {
-      const batch = await prepare();
+      let batch = await prepare();
       if (!this.closed && useDownloadFolders) {
         await this.refresh();
       }
-      for (const item of batch) {
+      for (let attempt = 0; attempt < 2; ++attempt) {
         if (this.closed || this.value !== path) {
           return false;
         }
-        send(item, path);
+        const requests = batch.map((item) => send(item, path));
+        if (!useDownloadFolders) {
+          return true;
+        }
+        // Only a 409 guarantees the daemon did not process this item.
+        const responses = await Promise.all(requests);
+        const pending = batch.filter((_, i) => responses[i]?.status === 409);
+        if (pending.length === 0 || this.closed) {
+          return !this.closed;
+        }
+        if (pending.length < batch.length) {
+          restorePending(pending);
+        }
+        batch = pending;
+        await this.refresh();
       }
-      return !this.closed && this.value === path;
+      if (!this.closed && this.value === path) {
+        this.status.textContent = 'Session changed again. Please try again.';
+      }
+      return false;
     } finally {
       this.workarea.inert = false;
       if (!this.closed && this.value !== path) {
@@ -391,9 +410,10 @@ export class DestinationPicker {
       this.toggle(false);
       trigger.focus();
     } else {
+      const active = list.contains(target) ? target : null;
       const next = {
-        ArrowDown: target.nextElementSibling ?? list.firstElementChild,
-        ArrowUp: target.previousElementSibling ?? list.lastElementChild,
+        ArrowDown: active?.nextElementSibling ?? list.firstElementChild,
+        ArrowUp: active?.previousElementSibling ?? list.lastElementChild,
         End: list.lastElementChild,
         Home: list.firstElementChild,
       };

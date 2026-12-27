@@ -81,6 +81,11 @@ async function fixture(t, root = '../build/web-folders') {
       case 'torrent_add':
       case 'torrent_set_location':
         state.calls.push({ method, params });
+        if (state.rejectLink && params.filename) {
+          return route.fulfill({
+            json: { error: { message: 'Link rejected' } },
+          });
+        }
         if (state.afterConflict) {
           state.settings = state.afterConflict;
           state.afterConflict = null;
@@ -204,6 +209,7 @@ test('mixed drop uses one explicit destination for every link and readable file'
     (target, urls) => {
       const dataTransfer = new globalThis.DataTransfer();
       dataTransfer.setData('text/uri-list', urls.join('\n'));
+      dataTransfer.setData('text/plain', 'Movie title');
       for (const name of ['a', 'b', '']) {
         dataTransfer.items.add(new globalThis.File([name], `${name}.torrent`));
       }
@@ -272,13 +278,108 @@ for (const method of ['torrent_add', 'torrent_set_location']) {
     await choose();
     state.afterConflict = { ...config, folders: folders.slice(0, 1) };
     await confirm.click();
-    await page.locator('dialog.confirm-dialog').waitFor();
+    await page.locator('.destination-status:not(:empty)').waitFor();
+    assert.ok(await confirm.isDisabled());
     assert.equal(state.calls.length, 1);
     const [call] = state.calls;
     assert.equal(call.method, method);
     assert.equal(call.params.download_dir ?? call.params.location, path);
   });
 }
+
+test('a session retry cannot turn a manual path into a restricted selection', async (t) => {
+  const { confirm, open, page, state, choose, button } = await fixture(t);
+  state.settings = { ...config, restricted: false };
+  await open();
+  await page.locator('.destination-field input').fill(folders[0].path);
+  await page.locator('input[type=url]').fill(link);
+  state.afterConflict = config;
+  await confirm.click();
+  await page.locator('.destination-field input').waitFor({ state: 'detached' });
+  await button.waitFor();
+  assert.ok(await confirm.isDisabled());
+  assert.equal(state.calls.length, 1);
+  await choose();
+  await confirm.click();
+  await button.waitFor({ state: 'detached' });
+  assert.equal(state.calls[1].params.download_dir, path);
+});
+
+test('retry after a configuration error only resends the rejected part of a batch', async (t) => {
+  const { button, choose, confirm, open, page, state } = await fixture(t);
+  await open();
+  await choose();
+  await page
+    .locator('input[type=file]')
+    .setInputFiles([file('data'), { ...file(''), name: 'empty.torrent' }]);
+  await page.locator('input[type=url]').fill(link);
+  state.afterConflict = { version: 2 };
+  await confirm.click();
+  const retry = page.locator('.destination-retry');
+  await retry.waitFor();
+  assert.ok(await confirm.isDisabled());
+  assert.equal(state.calls.length, 2);
+  assert.match(
+    await page.locator('.dialog-message').textContent(),
+    /empty\.torrent/,
+  );
+  state.settings = config;
+  await retry.click();
+  await confirm.click();
+  await button.waitFor({ state: 'detached' });
+  assert.equal(state.calls.length, 3);
+  assert.deepEqual(state.calls[2], state.calls[0]);
+});
+
+test('a rejected link does not cancel the session retry for a file', async (t) => {
+  const { choose, confirm, open, page, state } = await fixture(t);
+  await open();
+  await choose();
+  await page.locator('input[type=file]').setInputFiles(file('data'));
+  await page.locator('input[type=url]').fill(link);
+  state.rejectLink = true;
+  state.afterConflict = config;
+  await confirm.click();
+  await page.locator('dialog.confirm-dialog').waitFor();
+  assert.equal(state.calls.length, 3);
+  assert.deepEqual(
+    state.calls[2],
+    state.calls.find(({ params }) => params.metainfo),
+  );
+});
+
+test('after Shift+Tab the arrows return to the options in both directions', async (t) => {
+  const { button, open, options, page, state } = await fixture(t);
+  state.settings = { ...config, restricted: false };
+  await open();
+  await button.press('ArrowDown');
+  for (const key of ['ArrowDown', 'ArrowUp']) {
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press(key);
+    const option = key === 'ArrowDown' ? options.first() : options.last();
+    assert.ok(await option.evaluate((n) => n.matches(':focus')));
+  }
+});
+
+test('a cancelled click never previews a different folder from the keyboard choice', async (t) => {
+  const { button, open, options, page } = await fixture(t);
+  await open();
+  await button.press('ArrowDown');
+  const box = await options.last().boundingBox();
+  await page.mouse.move(box.x + 10, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(2, 2);
+  await page.mouse.up();
+  const preview = page.locator('.destination-preview');
+  const focused = await page
+    .locator('.destination-option:focus')
+    .getAttribute('value');
+  if (await preview.isVisible()) {
+    assert.equal(await preview.textContent(), focused);
+  }
+  await page.keyboard.press('Enter');
+  assert.equal(await button.getAttribute('title'), focused);
+});
 
 test('long paths stay distinct and selection does not resize the dialog', async (t) => {
   const { button, open, options, page, state } = await fixture(t);

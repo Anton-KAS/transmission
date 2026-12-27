@@ -3,7 +3,7 @@
    License text can be found in the licenses/ folder. */
 
 import { AlertDialog } from './alert-dialog.js';
-import { loadFolders, useDownloadFolders } from './download-folders.js';
+import { useDownloadFolders } from './download-folders.js';
 
 export const RPC = {
   _DaemonVersion: 'version',
@@ -53,7 +53,7 @@ export class Remote {
     }
 
     let response_argument = null;
-    fetch(RPC._Root, {
+    return fetch(RPC._Root, {
       body: JSON.stringify(data),
       headers,
       method: 'POST',
@@ -82,31 +82,20 @@ export class Remote {
           this._connection_alert = null;
           this._controller._initializeTorrents();
         }
+        return response_argument;
       })
-      .catch(async (error) => {
+      .catch((error) => {
         if (error.message === Remote._SessionHeader) {
           // copy the session header and try again
           this._session_id = error.header;
-          // A session change can outlive the dialog's last configuration check.
+          // The picker must revalidate the original selection before retrying.
           if (
             useDownloadFolders &&
             ['torrent_add', 'torrent_set_location'].includes(data.method)
           ) {
-            const path = data.params.download_dir ?? data.params.location;
-            const config = await loadFolders().catch(() => null);
-            if (!config || (config.restricted && !config.folders.has(path))) {
-              this._controller.setCurrentPopup(
-                new AlertDialog({
-                  heading: 'Destination unavailable',
-                  message:
-                    'Check the download folders and select a destination again.',
-                }),
-              );
-              return;
-            }
+            return response_argument;
           }
-          this.sendRequest(data, callback, context);
-          return;
+          return this.sendRequest(data, callback, context);
         }
         console.trace(error);
         this._controller.togglePeriodicSessionRefresh(false);
@@ -117,6 +106,7 @@ export class Remote {
             'Could not connect to the server. You may need to reload the page to reconnect.',
         });
         this._controller.setCurrentPopup(this._connection_alert);
+        return null;
       });
   }
 
@@ -241,7 +231,7 @@ export class Remote {
       method,
       params,
     };
-    this.sendRequest(o, callback, context);
+    return this.sendRequest(o, callback, context);
   }
 
   sendTorrentActionRequests(method, torrent_ids, callback, context) {
@@ -262,7 +252,7 @@ export class Remote {
   }
 
   moveTorrents(torrent_ids, new_location, callback, context) {
-    this.sendTorrentSetRequests(
+    return this.sendTorrentSetRequests(
       'torrent_set_location',
       torrent_ids,
       {
@@ -316,7 +306,7 @@ export class Remote {
         filename: `magnet:?xt=urn:btih:${params.filename}`,
       };
     }
-    this.sendRequest(
+    return this.sendRequest(
       {
         id: 'webui',
         jsonrpc: RPC._JsonRpcVersion,
