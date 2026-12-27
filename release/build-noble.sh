@@ -13,6 +13,7 @@ if grep -q '^[^ ]' <<<"$modules"; then
 fi
 
 sha=$(git rev-parse HEAD)
+psl_epoch=$(git -C third-party/libpsl/list log -1 --format=%ct)
 out=${1:-build/packages/$sha}
 if [[ -e $out ]]; then echo "Output already exists: $out" >&2; exit 1; fi
 tmp=$(mktemp -d)
@@ -37,7 +38,7 @@ else
 fi
 mkdir "$tmp/artifacts"
 docker run --rm --pull=never --platform linux/amd64 --network none \
-    -e "JOBS=${JOBS:-4}" -e "BUILD_IMAGE=$image" \
+    -e "JOBS=${JOBS:-4}" -e "BUILD_IMAGE=$image" -e "PSL_EPOCH=$psl_epoch" \
     -v "$snapshot:/input:ro" -v "$tmp/modules:/modules:ro" \
     "$image" bash -c 'set -e; cp -R /input src; cd src; ./release/package.sh >&2; tar -C ../artifacts -cf - .' \
     | tar -xf - -C "$tmp/artifacts"

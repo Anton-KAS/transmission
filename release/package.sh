@@ -18,6 +18,8 @@ archive() {
         --exclude=.git -C "$1" -cf - . | gzip -n > "../artifacts/$2-$tag.tar.gz"
 }
 archive . transmission-source
+# libpsl embeds the input mtime when deciding whether external lists are newer.
+touch -d "@$PSL_EPOCH" third-party/libpsl/list/public_suffix_list.dat
 # CMake copies public_html before invoking esbuild. Keep only the static inputs.
 rm web/public_html/transmission-app.*
 cp -R release/debian debian
