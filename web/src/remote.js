@@ -3,6 +3,7 @@
    License text can be found in the licenses/ folder. */
 
 import { AlertDialog } from './alert-dialog.js';
+import { loadFolders, useDownloadFolders } from './download-folders.js';
 
 export const RPC = {
   _DaemonVersion: 'version',
@@ -82,10 +83,28 @@ export class Remote {
           this._controller._initializeTorrents();
         }
       })
-      .catch((error) => {
+      .catch(async (error) => {
         if (error.message === Remote._SessionHeader) {
           // copy the session header and try again
           this._session_id = error.header;
+          // A session change can outlive the dialog's last configuration check.
+          if (
+            useDownloadFolders &&
+            ['torrent_add', 'torrent_set_location'].includes(data.method)
+          ) {
+            const path = data.params.download_dir ?? data.params.location;
+            const config = await loadFolders().catch(() => null);
+            if (!config || (config.restricted && !config.folders.has(path))) {
+              this._controller.setCurrentPopup(
+                new AlertDialog({
+                  heading: 'Destination unavailable',
+                  message:
+                    'Check the download folders and select a destination again.',
+                }),
+              );
+              return;
+            }
+          }
           this.sendRequest(data, callback, context);
           return;
         }

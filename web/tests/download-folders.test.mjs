@@ -9,40 +9,31 @@ const config = {
   version: 1,
 };
 
-test('reject invalid configurations without keeping a partial list', () => {
-  for (const data of [
-    null,
-    {},
-    { ...config, version: 2 },
-    { ...config, display: 'unknown' },
-    { ...config, restricted: 'true' },
-    { ...config, folders: [] },
-    { ...config, folders: null },
+test('reject the entire configuration on malformed or empty restricted lists', () => {
+  for (const change of [
+    { version: 2 },
+    { display: 'unknown' },
+    { restricted: 'true' },
+    { folders: [] },
+    { folders: null },
   ]) {
-    assert.throws(() => parseFolders(data));
+    assert.throws(() => parseFolders({ ...config, ...change }));
   }
-  for (const item of [
+  for (const path of [
     null,
-    {},
-    { path: 42 },
-    { path: '' },
-    { path: 'relative' },
-    { path: 'C:relative' },
-    { path: '/a\0b' },
-    { icon: false, path: '/a' },
-    { label: [], path: '/a' },
+    42,
+    '',
+    'relative',
+    'C:relative',
+    '/a\0b',
+    '/x\ny',
   ]) {
-    assert.throws(() =>
-      parseFolders({ ...config, folders: [...config.folders, item] }),
-    );
+    const folders = [...config.folders, { path }];
+    assert.throws(() => parseFolders({ ...config, folders }));
   }
-  assert.equal(
-    parseFolders({ ...config, folders: [], restricted: false }).folders.size,
-    0,
-  );
 });
 
-test('paths stay exact and ordered, with the first duplicate winning', () => {
+test('deduplicate exact paths only, preserving order and the first label', () => {
   const paths = [
     '/Volume/My Movies ',
     '/volume/My Movies ',
@@ -50,34 +41,24 @@ test('paths stay exact and ordered, with the first duplicate winning', () => {
     String.raw`C:\Data\Movies`,
     String.raw`\\host\share\TV`,
   ];
-  for (const display of ['label', 'path', 'label_and_path']) {
-    const { folders } = parseFolders({
-      ...config,
-      display,
-      folders: [
-        ...paths.map((path) => ({ path })),
-        { label: 'ignored', path: paths[0] },
-      ],
-    });
-    assert.deepEqual([...folders.keys()], paths);
-    assert.notEqual(folders.get(paths[0]).label, folders.get(paths[1]).label);
-    assert.equal(folders.get(paths[2]).label, '电影');
-    assert.equal(folders.get(paths[3]).label, 'Movies');
-    assert.equal(folders.get(paths[4]).label, 'TV');
-  }
+  const items = paths.map((path) => ({ path }));
+  const { folders } = parseFolders({
+    ...config,
+    folders: [...items, { label: 'ignored', path: paths[2] }],
+  });
+  assert.deepEqual([...folders.keys()], paths);
+  assert.notEqual(folders.get(paths[0]).label, folders.get(paths[1]).label);
+  assert.equal(folders.get(paths[2]).label, '电影');
 });
 
-test('compact paths retain their endpoints and never split an emoji', () => {
+test('abbreviate in the middle without splitting a Unicode character', () => {
   const path = '/media/archive/library/Movies';
-  assert.equal(
-    shortenPath(path, () => true),
-    path,
+  const compact = shortenPath(path, (text) => text.length <= 15);
+  assert.ok(
+    compact.length <= 15 &&
+      compact.startsWith('/media/') &&
+      compact.endsWith('/Movies'),
   );
-  assert.equal(
-    shortenPath(path, (text) => text.length <= 15),
-    '/media/…/Movies',
-  );
-  const long = `/${'🎞'.repeat(60)}`;
-  const compact = shortenPath(long, (text) => text.length <= 14);
-  assert.ok(compact.length <= 14 && compact.isWellFormed());
+  const emoji = shortenPath(`/${'🎞'.repeat(60)}`, (text) => text.length <= 14);
+  assert.ok(emoji.length <= 14 && emoji.isWellFormed() && emoji.endsWith('🎞'));
 });

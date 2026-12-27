@@ -22,6 +22,13 @@ function fitPaths(entries) {
     if (!contentRect.width) {
       continue;
     }
+    if (target.classList.contains('destination-name')) {
+      target.textContent = target.title;
+      if (target.scrollWidth > target.clientWidth) {
+        target.textContent = `#${target.dataset.index} ${target.title}`;
+      }
+      continue;
+    }
     // Try the selected path beside the label before using a second line.
     let node = target;
     if (target.classList.contains('destination-trigger')) {
@@ -71,7 +78,7 @@ export class DestinationPicker {
 
   constructor({ workarea, confirm }, remote, initial, id, labelText) {
     this.remote = remote;
-    this.initial = initial;
+    this.workarea = workarea;
     this.labelText = labelText;
     this.confirm = confirm;
     const label = element('label', 'destination-label', `${labelText} `);
@@ -84,6 +91,7 @@ export class DestinationPicker {
         .querySelector('[aria-selected="true"]')
         ?.setAttribute('aria-selected', 'false');
       this.selected = '';
+      this.status.replaceChildren();
       this.space.textContent = '';
       this.update();
     });
@@ -166,7 +174,7 @@ export class DestinationPicker {
     if (this.config.folders.has(this.selected)) {
       return this.selected;
     }
-    return this.config.restricted ? null : this.input.value.trim();
+    return this.config.restricted ? null : this.input.value.trim() || null;
   }
 
   update() {
@@ -234,7 +242,7 @@ export class DestinationPicker {
     const path = this.value;
     this.busy = true;
     this.update();
-    const workarea = this.panel.closest('.dialog-workarea');
+    const { workarea } = this;
     workarea.inert = true;
     try {
       const batch = await prepare();
@@ -277,11 +285,15 @@ export class DestinationPicker {
       if (this.selected) {
         this.status.textContent =
           'Download folders changed. Choose a destination again.';
-        this.input.value = this.initial;
+        this.input.value = '';
       }
       this.selected = '';
     }
     this.config = config;
+    this.field.classList.toggle(
+      'with-path',
+      config.restricted && config.display === 'label_and_path',
+    );
     this.input.id = config.restricted ? '' : this.id;
     this.trigger.id = config.restricted ? this.id : '';
     if (!config.restricted) {
@@ -333,7 +345,11 @@ export class DestinationPicker {
       row.append(icon);
     }
     if (display !== 'path') {
-      row.append(element('span', 'destination-name', folder.label));
+      const name = element('span', 'destination-name', folder.label);
+      name.title = folder.label;
+      name.dataset.index = String(index);
+      row.append(name);
+      this.observer.observe(name);
     }
     if (display !== 'label') {
       const path = element('span', 'destination-path', folder.path);

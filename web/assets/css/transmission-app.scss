@@ -1677,6 +1677,16 @@ dialog {
   }
 }
 
+// Reserve the same space before selection and after a long path is chosen.
+.destination-trigger:not(input + button) {
+  min-height: 44px;
+}
+
+.destination-field.with-path {
+  align-content: flex-start;
+  min-height: calc(49px + 1.1em);
+}
+
 .destination-list {
   position: absolute;
   z-index: 1;
@@ -1774,6 +1784,7 @@ input + .destination-trigger {
 .destination-path {
   flex: 1;
   font-size: 0.85em;
+  line-height: 1.25;
   opacity: 0.8;
 }
 

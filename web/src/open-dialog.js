@@ -81,13 +81,29 @@ export class OpenDialog extends EventTarget {
       .split('\n')
       .map((url) => url.trim())
       .filter(Boolean);
+    const showError = (heading, message) =>
+      controller.setCurrentPopup(new AlertDialog({ heading, message }));
+    const failures = [];
     const prepare = async () => {
-      const items = await Promise.all(files.map((file) => readTorrent(file)));
+      const items = [];
+      const results = await Promise.allSettled(
+        files.map((file) => readTorrent(file)),
+      );
+      for (const result of results) {
+        if (result.status === 'fulfilled') {
+          items.push(result.value);
+        } else {
+          failures.push(result.reason.message);
+        }
+      }
       for (const url of urls) {
         const filename = /^[\da-f]{40}$/i.test(url)
           ? `magnet:?xt=urn:btih:${url}`
           : url;
         items.push({ name: url, params: { filename } });
+      }
+      if (items.length === 0 && failures.length > 0) {
+        throw new Error(failures.join('\n'));
       }
       return items;
     };
@@ -102,12 +118,7 @@ export class OpenDialog extends EventTarget {
         (response) => {
           const message = getErrorMessage(response);
           if (message !== null) {
-            controller.setCurrentPopup(
-              new AlertDialog({
-                heading: `Error adding "${name}"`,
-                message,
-              }),
-            );
+            showError(`Error adding "${name}"`, message);
           }
         },
       );
@@ -115,6 +126,9 @@ export class OpenDialog extends EventTarget {
     try {
       if (await picker.submit(prepare, send)) {
         this.close();
+        if (failures.length > 0) {
+          showError('Could not read some torrent files', failures.join('\n'));
+        }
       }
     } catch (error) {
       if (!this.closed) {

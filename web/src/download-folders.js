@@ -58,20 +58,14 @@ export function parseFolders(data) {
 }
 
 export async function loadFolders() {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10_000);
-  try {
-    const response = await fetch('./download-folders.json', {
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error('Could not load download-folders.json.');
-    }
-    return parseFolders(await response.json());
-  } finally {
-    clearTimeout(timeout);
+  const response = await fetch('./download-folders.json', {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) {
+    throw new Error('Could not load download-folders.json.');
   }
+  return parseFolders(await response.json());
 }
 
 // Only abbreviate the rendered copy. Keep the final directory whenever possible.
