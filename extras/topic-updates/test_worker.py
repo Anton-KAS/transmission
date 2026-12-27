@@ -384,6 +384,45 @@ class TestWorker(unittest.TestCase):
         self.restart()
         self.assert_version(OLD)
 
+    def test_stale_journal_preserves_both_versions(self):
+        self.subscribe()
+        self.publish(NEW)
+        with (
+            patch.object(self.rpc, "add", side_effect=Interrupted),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.monitor.db.execute("UPDATE journal SET phase='preparing'")
+        with self.assertRaises(worker.Hold):
+            self.monitor.recover()
+        (backup,) = self.dest.glob(".topic-*/season")
+        self.assertEqual(worker.identity(backup), self.original)
+        self.assertTrue((self.live / "three").exists())
+        self.monitor.db.execute("UPDATE journal SET phase='prepared'")
+        self.monitor.recover()
+        self.assert_version(OLD)
+
+    def test_rejoin_recheck(self):
+        monitor = worker.Monitor.__new__(worker.Monitor)
+        monitor.root = self.dest
+        monitor.settings = self.settings
+        with patch.object(worker, "RPC") as rpc:
+            monitor.rpc = rpc
+            rpc.get.return_value = {
+                "hash_string": "a",
+                "download_dir": str(self.dest),
+                "status": 2,
+            }
+            rpc.wait.return_value = {
+                **rpc.get.return_value,
+                "status": 0,
+                "left_until_done": 0,
+                "wanted": [True],
+            }
+            monitor.verify("a")
+            rpc.assert_not_called()
+            rpc.wait.assert_called_once()
+
     def test_interrupted_commit(self):
         self.subscribe()
         self.publish(NEW)

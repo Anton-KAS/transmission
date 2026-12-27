@@ -180,7 +180,7 @@ class RPC:
 
     def wait(self, digest, timeout, downloading=False, budget=None):
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        while True:
             row = self.get(digest)
             require(
                 row and row["error"] != 3 and (not downloading or row["error"] == 0),
@@ -196,8 +196,13 @@ class RPC:
                 return row
             if not downloading and row["status"] == 0:
                 return row
+            # A fenced native verification can outlast the staging deadline.
+            # Stay attached through the queue and completion notification.
+            if time.monotonic() >= deadline and not (
+                self.key and row["status"] in (1, 2)
+            ):
+                raise Hold("timed out waiting for Transmission")
             time.sleep(0.2)
-        raise Hold("timed out waiting for Transmission")
 
 
 def supervise(owner, command):
@@ -303,6 +308,8 @@ def sync(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         os.fsync(fd)
+        if sys.platform == "darwin" and stat.S_ISREG(os.fstat(fd).st_mode):
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
     finally:
         os.close(fd)
 
@@ -482,6 +489,7 @@ class Monitor:
         fcntl.flock(self.owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.db = sqlite3.connect(config / "topic-state.sqlite", isolation_level=None)
         self.db.execute("PRAGMA synchronous=FULL")
+        self.db.execute("PRAGMA fullfsync=ON")
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, phase TEXT, data TEXT)"
         )
@@ -522,6 +530,8 @@ class Monitor:
         # A terminal record is durable before lifting the fence. Replaying a
         # terminal record must never undo a later user action.
         self.checkpoint(phase, job)
+        if phase == "rolled-back" and self.lock.exists():
+            self.discard_rollback(job)
         if self.lock.exists():
             require(
                 self.lock.read_text() == job["key"] + job["old"] + job["new"],
@@ -530,7 +540,10 @@ class Monitor:
             self.lock.unlink()
             sync(self.config)
         self.rpc.key = None
-        if phase == "rolled-back":
+        self.db.execute("DELETE FROM journal WHERE id=1")
+
+    def discard_rollback(self, job):
+        try:
             folder = Path(job["folder"])
             if folder.exists():
                 require(
@@ -547,7 +560,8 @@ class Monitor:
                         "unrecognized candidate",
                     )
                 shutil.rmtree(folder)
-        self.db.execute("DELETE FROM journal WHERE id=1")
+        except (Hold, OSError):
+            logger.warning("Leaving unrecognized or busy rollback copy for inspection")
 
     def guard(self, row, digest):
         require(
@@ -558,9 +572,13 @@ class Monitor:
         )
 
     def verify(self, digest):
-        self.rpc("torrent_stop", ids=[digest])
-        self.rpc.wait(digest, self.settings["timeout_seconds"])
-        self.rpc("torrent_verify", ids=[digest])
+        current = self.rpc.get(digest)
+        self.guard(current, digest)
+        if current["status"] not in (1, 2):
+            self.rpc("torrent_stop", ids=[digest])
+            self.rpc.wait(digest, self.settings["timeout_seconds"])
+            self.rpc("torrent_verify", ids=[digest])
+        # Do not keep cancelling a long queued recheck on each recovery.
         row = self.rpc.wait(digest, self.settings["timeout_seconds"])
         require(
             row["left_until_done"] == 0 and all(row["wanted"]),
@@ -590,7 +608,8 @@ class Monitor:
         phase, raw = saved
         job = json.loads(raw)
         if phase in ("staging", "preparing", "discarded"):
-            # No exchange is possible before the prepared checkpoint.
+            # A stale phase after storage failure must never delete the old
+            # tree. Fail closed even if the private parent still matches.
             folder = Path(job["folder"])
             if folder.exists():
                 require(
@@ -599,6 +618,17 @@ class Monitor:
                     and identity(folder) == job["folder_id"],
                     "unrecognized staging directory",
                 )
+                visible = Path(job["visible"])
+                require(
+                    visible.parent == self.root
+                    and identity(visible) == job.get("original_id"),
+                    "original no longer published",
+                )
+                if "identities" in job and Path(job["private"]).exists():
+                    require(
+                        identity(Path(job["private"])) == job["identities"][1],
+                        "unexpected staging identity",
+                    )
                 with (folder / ".owner").open("a") as owner:
                     fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     shutil.rmtree(folder)
@@ -647,9 +677,9 @@ class Monitor:
             )
             self.rpc("torrent_stop", ids=[new])
             self.detach(new)
-        self.rpc("torrent_stop", ids=[old])
-        self.rpc.wait(old, self.settings["timeout_seconds"])
         if pair != original:
+            self.rpc("torrent_stop", ids=[old])
+            self.rpc.wait(old, self.settings["timeout_seconds"])
             exchange(visible, private)
         self.verify(old)
         self.resume(old)
@@ -668,7 +698,7 @@ class Monitor:
             "INSERT OR REPLACE INTO binding VALUES (?,?)", (job["label"], new)
         )
         self.db.execute("DELETE FROM retry WHERE label=?", (job["label"],))
-        if backup := job.get("backup"):
+        if (backup := job.get("backup")) and backup["retention_seconds"] > 0:
             self.db.execute(
                 "INSERT OR IGNORE INTO backups VALUES (?,?,?)",
                 (
@@ -769,6 +799,7 @@ class Monitor:
             "old": digest,
             "new": new,
             "visible": str(visible),
+            "original_id": old_identity,
             "folder": str(directory),
             "folder_id": identity(directory),
             "options": options(row),
