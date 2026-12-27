@@ -86,9 +86,9 @@ pid=$(systemctl show "$service" -p MainPID --value)
 [[ $(readlink -f "$home/info/settings.json") == "$conf" ]]
 [[ $(stat -c '%U:%G:%a' "$home/downloads") == debian-transmission:debian-transmission:775 ]]
 [[ $(stat -c '%U:%G:%a' "$home/info/") == debian-transmission:debian-transmission:750 ]]
-[[ $(stat -c '%U:%G:%a' "/etc/$service") == root:debian-transmission:2775 ]]
+[[ $(stat -c '%U:%G:%a' "/etc/$service") == root:debian-transmission:2770 ]]
 [[ $(stat -c '%U:%G' "$conf") == debian-transmission:debian-transmission ]]
-[[ $(stat -c %a "$conf") == 6[046]0 ]]
+runuser -u nobody -- test ! -r "$conf"
 runuser -u debian-transmission -- test -w "$conf"
 display=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["display"])' "$kas/manifest.json")
 "${remote[@]}" --session-info | grep -F "$display"
