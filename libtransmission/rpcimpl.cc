@@ -1657,6 +1657,49 @@ void blocklistUpdate(tr_session* session, tr_variant::Map const& /*args_in*/, st
 
 // ---
 
+[[nodiscard]] std::pair<JsonRpc::Error::Code, std::string> torrentTopicPreview(
+    tr_session* session,
+    tr_variant::Map const& args_in,
+    tr_variant::Map& args_out)
+{
+    using namespace JsonRpc;
+
+    auto const url = args_in.value_if<std::string_view>(TR_KEY_topic_url);
+    auto const encoded = args_in.value_if<std::string_view>(TR_KEY_metainfo);
+    if (args_in.size() != 1 || (!url && !encoded) || (url && (url->empty() || url->size() > 4096U)) ||
+        (encoded && (encoded->empty() || encoded->size() > 8U * 1024U * 1024U)))
+    {
+        return { Error::INVALID_PARAMS, "Expected one topic_url or base64 metainfo"s };
+    }
+
+    auto const& rules = session->topic_rules();
+    auto hints = std::vector<std::string>{};
+    if (rules.enabled())
+    {
+        if (url)
+        {
+            hints.emplace_back(*url);
+        }
+        else
+        {
+            auto const bytes = tr_base64_decode(*encoded);
+            if (tr_base64_encode(bytes) != *encoded || !tr_torrent_metainfo{}.parse_update_layout(bytes, &hints))
+            {
+                return { Error::CORRUPT_TORRENT, {} };
+            }
+        }
+    }
+
+    auto match = rules.match(hints);
+    args_out.try_emplace(TR_KEY_status, match.status);
+    if (!match.provider.empty())
+    {
+        args_out.try_emplace(TR_KEY_provider_id, std::move(match.provider));
+        args_out.try_emplace(TR_KEY_topic_id, std::move(match.topic));
+    }
+    return { Error::SUCCESS, {} };
+}
+
 [[nodiscard]] std::pair<JsonRpc::Error::Code, std::string> torrentUpdatePreview(
     tr_session* session,
     tr_variant::Map const& args_in,
@@ -2846,7 +2889,7 @@ using SessionAccessors = std::pair<SessionGetter, SessionSetter>;
 
 using SyncHandler = std::pair<JsonRpc::Error::Code, std::string> (*)(tr_session*, tr_variant::Map const&, tr_variant::Map&);
 
-auto const sync_handlers = small::max_size_map<tr_quark, std::pair<SyncHandler, bool /*has_side_effects*/>, 21U>{ {
+auto const sync_handlers = small::max_size_map<tr_quark, std::pair<SyncHandler, bool /*has_side_effects*/>, 22U>{ {
     { TR_KEY_free_space, { freeSpace, false } },
     { TR_KEY_group_get, { groupGet, false } },
     { TR_KEY_group_set, { groupSet, true } },
@@ -2866,6 +2909,7 @@ auto const sync_handlers = small::max_size_map<tr_quark, std::pair<SyncHandler, 
     { TR_KEY_torrent_start, { torrentStart, true } },
     { TR_KEY_torrent_start_now, { torrentStartNow, true } },
     { TR_KEY_torrent_stop, { torrentStop, true } },
+    { TR_KEY_torrent_topic_preview, { torrentTopicPreview, false } },
     { TR_KEY_torrent_update_preview, { torrentUpdatePreview, false } },
     { TR_KEY_torrent_verify, { torrentVerify, true } },
 } };

@@ -67,6 +67,7 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
 
     tr_torrent_metainfo& tm_;
     bool const layout_only_;
+    std::vector<std::string>* topic_hints_ = nullptr;
     size_t path_bytes_ = 0;
     static constexpr size_t MaxLayoutBytes = 4U * 1024U * 1024U;
     static constexpr size_t MaxLayoutFiles = 16384U;
@@ -297,6 +298,24 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
 
     bool String(std::string_view value, Context const& context) override
     {
+        // Collect each spelling separately. A conflicting hint must never win by parse order.
+        if (topic_hints_ != nullptr &&
+            (pathIs(CommentKey) || pathIs(CommentUtf8Key) || pathIs(PublisherUrlKey) || pathIs(PublisherUrlUtf8Key) ||
+             pathIs(InfoKey, PublisherUrlKey) || pathIs(InfoKey, PublisherUrlUtf8Key)))
+        {
+            // Free-form comments may be long. No supported topic URL can be this long.
+            if (value.size() > 4096U)
+            {
+                return true;
+            }
+            if (topic_hints_->size() >= 6U)
+            {
+                return false;
+            }
+            topic_hints_->emplace_back(value);
+            return true;
+        }
+
         if (layout_only_ && !pathStartsWith(InfoKey))
         {
             return true;
@@ -709,12 +728,20 @@ bool tr_torrent_metainfo::parse_benc(std::string_view benc, tr_error* error)
     return parse_impl(benc, error, false);
 }
 
-bool tr_torrent_metainfo::parse_update_layout(std::string_view benc)
+bool tr_torrent_metainfo::parse_update_layout(std::string_view benc, std::vector<std::string>* topic_hints)
 {
-    return parse_impl(benc, nullptr, true);
+    if (topic_hints != nullptr)
+    {
+        topic_hints->clear();
+    }
+    return parse_impl(benc, nullptr, true, topic_hints);
 }
 
-bool tr_torrent_metainfo::parse_impl(std::string_view benc, tr_error* error, bool layout_only)
+bool tr_torrent_metainfo::parse_impl(
+    std::string_view benc,
+    tr_error* error,
+    bool layout_only,
+    std::vector<std::string>* topic_hints)
 {
     // Reset the object to avoid accidentally failing checks
     // because of the old data
@@ -722,6 +749,7 @@ bool tr_torrent_metainfo::parse_impl(std::string_view benc, tr_error* error, boo
 
     auto stack = transmission::benc::ParserStack<MaxBencDepth>{};
     auto handler = MetainfoHandler{ *this, layout_only };
+    handler.topic_hints_ = topic_hints;
 
     auto local_error = tr_error{};
     if (error == nullptr)
@@ -729,7 +757,9 @@ bool tr_torrent_metainfo::parse_impl(std::string_view benc, tr_error* error, boo
         error = &local_error;
     }
 
-    auto const ok = transmission::benc::parse(benc, stack, handler, nullptr, error);
+    char const* end = nullptr;
+    auto const ok = transmission::benc::parse(benc, stack, handler, &end, error) &&
+        (!layout_only || (info_dict_size() != 0 && end == benc.data() + benc.size()));
 
     // a handler that rejects the input doesn't always say why
     if (!ok && !*error)

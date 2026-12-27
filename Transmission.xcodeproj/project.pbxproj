@@ -10,8 +10,10 @@
 		0A6169A70FE5C9A200C66CE6 /* bitfield.cc in Sources */ = {isa = PBXBuildFile; fileRef = 0A6169A50FE5C9A200C66CE6 /* bitfield.cc */; };
 		0A6169A80FE5C9A200C66CE6 /* bitfield.h in Headers */ = {isa = PBXBuildFile; fileRef = 0A6169A60FE5C9A200C66CE6 /* bitfield.h */; };
 		0A89346B736DBCF81F3A4850 /* torrent-metainfo.cc in Sources */ = {isa = PBXBuildFile; fileRef = 0A89346B736DBCF81F3A4851 /* torrent-metainfo.cc */; };
+		7CC8FD66E9B3A54019BD10F0 /* topic-discovery.cc in Sources */ = {isa = PBXBuildFile; fileRef = 7CC8FD66E9B3A54019BD10F1 /* topic-discovery.cc */; };
 		5AB9467EDC457B123434ABC0 /* torrent-update.cc in Sources */ = {isa = PBXBuildFile; fileRef = 5AB9467EDC457B123434ABC1 /* torrent-update.cc */; };
 		0A89346B736DBCF81F3A4852 /* torrent-metainfo.h in Headers */ = {isa = PBXBuildFile; fileRef = 0A89346B736DBCF81F3A4853 /* torrent-metainfo.h */; };
+		7CC8FD66E9B3A54019BD10F2 /* topic-discovery.h in Headers */ = {isa = PBXBuildFile; fileRef = 7CC8FD66E9B3A54019BD10F3 /* topic-discovery.h */; };
 		5AB9467EDC457B123434ABC2 /* torrent-update.h in Headers */ = {isa = PBXBuildFile; fileRef = 5AB9467EDC457B123434ABC3 /* torrent-update.h */; };
 		1BB44E07B1B52E28291B4E32 /* file-piece-map.cc in Sources */ = {isa = PBXBuildFile; fileRef = 1BB44E07B1B52E28291B4E30 /* file-piece-map.cc */; };
 		1BB44E07B1B52E28291B4E33 /* file-piece-map.h in Headers */ = {isa = PBXBuildFile; fileRef = 1BB44E07B1B52E28291B4E31 /* file-piece-map.h */; };
@@ -667,8 +669,10 @@
 		0A6169A50FE5C9A200C66CE6 /* bitfield.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = bitfield.cc; sourceTree = "<group>"; };
 		0A6169A60FE5C9A200C66CE6 /* bitfield.h */ = {isa = PBXFileReference; explicitFileType = sourcecode.cpp.h; path = bitfield.h; sourceTree = "<group>"; };
 		0A89346B736DBCF81F3A4851 /* torrent-metainfo.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "torrent-metainfo.cc"; sourceTree = "<group>"; };
+		7CC8FD66E9B3A54019BD10F1 /* topic-discovery.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "topic-discovery.cc"; sourceTree = "<group>"; };
 		5AB9467EDC457B123434ABC1 /* torrent-update.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "torrent-update.cc"; sourceTree = "<group>"; };
 		0A89346B736DBCF81F3A4853 /* torrent-metainfo.h */ = {isa = PBXFileReference; explicitFileType = sourcecode.cpp.h; path = "torrent-metainfo.h"; sourceTree = "<group>"; };
+		7CC8FD66E9B3A54019BD10F3 /* topic-discovery.h */ = {isa = PBXFileReference; explicitFileType = sourcecode.cpp.h; path = "topic-discovery.h"; sourceTree = "<group>"; };
 		5AB9467EDC457B123434ABC3 /* torrent-update.h */ = {isa = PBXFileReference; explicitFileType = sourcecode.cpp.h; path = "torrent-update.h"; sourceTree = "<group>"; };
 		1058C7A1FEA54F0111CA2CBB /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = System/Library/Frameworks/Cocoa.framework; sourceTree = SDKROOT; };
 		1BB44E07B1B52E28291B4E30 /* file-piece-map.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "file-piece-map.cc"; sourceTree = "<group>"; };
@@ -2010,8 +2014,10 @@
 				4D8017E810BBC073008A4AF2 /* torrent-magnet.cc */,
 				4D8017E910BBC073008A4AF2 /* torrent-magnet.h */,
 				0A89346B736DBCF81F3A4851 /* torrent-metainfo.cc */,
+				7CC8FD66E9B3A54019BD10F1 /* topic-discovery.cc */,
 				5AB9467EDC457B123434ABC1 /* torrent-update.cc */,
 				0A89346B736DBCF81F3A4853 /* torrent-metainfo.h */,
+				7CC8FD66E9B3A54019BD10F3 /* topic-discovery.h */,
 				5AB9467EDC457B123434ABC3 /* torrent-update.h */,
 				EDBA61FD2D4180D5001470F8 /* torrent-queue.h */,
 				EDBA61FE2D4180D5001470F8 /* torrent-queue.cc */,
@@ -2569,6 +2575,7 @@
 				4D8017EB10BBC073008A4AF2 /* torrent-magnet.h in Headers */,
 				4D80185A10BBC0B0008A4AF2 /* magnet-metainfo.h in Headers */,
 				0A89346B736DBCF81F3A4852 /* torrent-metainfo.h in Headers */,
+				7CC8FD66E9B3A54019BD10F2 /* topic-discovery.h in Headers */,
 				5AB9467EDC457B123434ABC2 /* torrent-update.h in Headers */,
 				A209EE5D1144B51E002B02D1 /* history.h in Headers */,
 				A220EC5C118C8A060022B4BE /* tr-lpd.h in Headers */,
@@ -3412,6 +3419,7 @@
 				4D8017EA10BBC073008A4AF2 /* torrent-magnet.cc in Sources */,
 				4D80185910BBC0B0008A4AF2 /* magnet-metainfo.cc in Sources */,
 				0A89346B736DBCF81F3A4850 /* torrent-metainfo.cc in Sources */,
+				7CC8FD66E9B3A54019BD10F0 /* topic-discovery.cc in Sources */,
 				5AB9467EDC457B123434ABC0 /* torrent-update.cc in Sources */,
 				A220EC5B118C8A060022B4BE /* tr-lpd.cc in Sources */,
 				C1FEE57A1C3223CC00D62832 /* watchdir.cc in Sources */,

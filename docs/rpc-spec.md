@@ -586,6 +586,41 @@ Even when all lengths match, the candidate can
 change the content of existing files. Clients must independently validate
 the source, filesystem and piece data before considering replacement.
 
+### 3.9 Recognizing a topic (fork extension)
+
+`torrent_topic_preview` is a read-only, offline operation. Supply exactly
+one of `topic_url` (up to 4096 bytes) or `metainfo` (canonical base64 with
+padding, up to 8 MiB encoded, subject to the layout limits in 3.8).
+No installed torrent, feed, snapshot or login is required. The method
+does not follow links, import torrents or create subscriptions.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"torrent_topic_preview","params":{"topic_url":"https://forum.example/topics?id=42"}}
+```
+
+With the [example rules](topic-subscriptions.md#configuring-the-offline-preview)
+the result object is
+
+```json
+{"status":"matched","provider_id":"alpha","topic_id":"42"}
+```
+
+Only `matched` returns the two IDs. Other results contain just `status`.
+
+| Status | Meaning |
+|:--|:--|
+| `disabled` | No rules configured |
+| `invalid_config` | Provider configuration failed validation |
+| `unrecognized` | No matching prefix |
+| `invalid_topic` | Recognized prefix with an invalid suffix |
+| `ambiguous` | More than one distinct provider/topic pair |
+
+Configuration status takes precedence over parsing the file. With valid
+rules an invalid suffix takes precedence over conflicting matches.
+Invalid parameters and corrupt metainfo produce RPC errors.
+A match only identifies a possible topic. Never treat it as proof of
+authenticity or as permission to contact a host or replace files.
+
 ## 4  Session requests
 ### 4.1 Session parameters
 | Key | Value Type | Description

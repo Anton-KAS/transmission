@@ -9,6 +9,7 @@
 #include <libtransmission/crypto-utils.h>
 #include <libtransmission/rpcimpl.h>
 #include <libtransmission/session.h>
+#include <libtransmission/topic-discovery.h>
 #include <libtransmission/torrent-update.h>
 
 #include "gtest/gtest.h"
@@ -225,5 +226,141 @@ TEST_F(TorrentUpdateRpc, preview)
     check_error(request(std::string(8U * 1024U * 1024U + 1U, 'A'), hash));
     check_error(request(tr_base64_encode(candidate), std::string(40, '0')));
     EXPECT_EQ(1U, session_->torrents().size());
+}
+
+using TopicDiscovery = SandboxedTest;
+
+namespace
+{
+constexpr auto Rules = R"({"version":1,"providers":[
+    {"provider_id":"alpha","topic_prefix":"https://forum.example/topics?id="},
+    {"provider_id":"beta","topic_prefix":"https://other.example/thread?t="}
+]})"sv;
+} // namespace
+
+TEST_F(TopicDiscovery, strictMatching)
+{
+    EXPECT_EQ("disabled"sv, TopicRules::load(sandboxDir()).match({}).status);
+    createFileWithContents(tr_pathbuf{ sandboxDir(), "/topic-providers.json" }, Rules);
+    auto const rules = TopicRules::load(sandboxDir());
+    ASSERT_TRUE(rules.enabled());
+    auto const url = "https://forum.example/topics?id=42"s;
+    auto const match = rules.match({ url, url });
+    EXPECT_EQ("matched"sv, match.status);
+    EXPECT_EQ("alpha", match.provider);
+    EXPECT_EQ("42", match.topic);
+    EXPECT_EQ("ambiguous"sv, rules.match({ url, url + "1" }).status);
+    EXPECT_EQ("ambiguous"sv, rules.match({ url, "https://other.example/thread?t=42" }).status);
+    EXPECT_EQ("invalid_topic"sv, rules.match({ url, url + "1", url + "#" }).status);
+    EXPECT_EQ("invalid_topic"sv, rules.match({ url + "#", url + "1", url }).status);
+    for (auto const* other : { "http://forum.example/topics?id=42",
+                               "https://forum.example@evil.example/topics?id=42",
+                               "https://forum.example.evil.example/topics?id=42",
+                               "https://forum.example/other?id=42",
+                               "https://forum.example:8443/topics?id=42",
+                               "https://forum.example/topics?other=42" })
+    {
+        EXPECT_EQ("unrecognized"sv, rules.match({ other }).status);
+    }
+    for (auto const* suffix : { "", "-1", "0", "01", "2&id=3", "2#x", "%31", "9223372036854775808" })
+    {
+        EXPECT_EQ("invalid_topic"sv, rules.match({ "https://forum.example/topics?id="s + suffix }).status);
+    }
+}
+
+TEST_F(TopicDiscovery, invalidConfiguration)
+{
+    auto const path = tr_pathbuf{ sandboxDir(), "/topic-providers.json" };
+    createFileWithContents(path, R"({"version":1,"providers":[]})"sv);
+    EXPECT_EQ("disabled"sv, TopicRules::load(sandboxDir()).match({}).status);
+    createFileWithContents(path, std::string(65536U, ' ') + std::string{ Rules });
+    EXPECT_EQ("invalid_config"sv, TopicRules::load(sandboxDir()).match({}).status);
+    for (auto const* bad : { "{}",
+                             R"({"version":true,"providers":[]})",
+                             R"({"version":2,"providers":[]})",
+                             R"({"version":1,"providers":[{}]})",
+                             R"({"version":1,"providers":[{"provider_id":"x","topic_prefix":"http://a.example/t?id="}]})",
+                             R"({"version":1,"providers":[{"provider_id":"x","topic_prefix":"https://u@a.example/t?id="}]})" })
+    {
+        createFileWithContents(path, bad);
+        EXPECT_EQ("invalid_config"sv, TopicRules::load(sandboxDir()).match({}).status);
+    }
+    for (auto const& [from, to] : Files{ { "beta", "alpha" }, { "other.example/thread?t", "forum.example/topics?id" } })
+    {
+        auto dup = std::string{ Rules };
+        dup.replace(dup.find(from), from.size(), to);
+        createFileWithContents(path, dup);
+        EXPECT_EQ("invalid_config"sv, TopicRules::load(sandboxDir()).match({}).status);
+    }
+}
+
+TEST_F(TorrentUpdateRpc, topicPreview)
+{
+    auto const request = [&](std::string const& args)
+    {
+        auto response = tr_variant{};
+        auto const json = R"({"jsonrpc":"2.0","id":1,"method":"torrent_topic_preview","params":)"s + args + "}";
+        tr_rpc_request_exec(session_, json, [&response](tr_session*, tr_variant&& value) { response = std::move(value); });
+        auto const* map = response.get_if<tr_variant::Map>();
+        auto const* result = map != nullptr ? map->find_if<tr_variant::Map>(TR_KEY_result) : nullptr;
+        if (result == nullptr)
+        {
+            EXPECT_TRUE(map != nullptr && map->contains(TR_KEY_error));
+            return "error"s;
+        }
+        auto const status = result->value_if<std::string_view>(TR_KEY_status).value_or(""sv);
+        if (status == "matched"sv)
+        {
+            EXPECT_EQ("alpha"sv, result->value_if<std::string_view>(TR_KEY_provider_id));
+            EXPECT_EQ("42"sv, result->value_if<std::string_view>(TR_KEY_topic_id));
+        }
+        else
+        {
+            EXPECT_EQ(1U, result->size());
+        }
+        return std::string{ status };
+    };
+    auto const url = "https://forum.example/topics?id=42"s;
+    auto const args = R"({"topic_url":")"s + url + R"("})";
+    EXPECT_EQ("disabled", request(args));
+    EXPECT_EQ("disabled", request(R"({"metainfo":"YmFk"})"));
+    closeSession();
+    createFileWithContents(tr_pathbuf{ sandboxDir(), "/topic-providers.json" }, Rules);
+    session_ = tr_sessionInit(sandboxDir(), true, quietSettings());
+    EXPECT_EQ("matched", request(args));
+    EXPECT_EQ("error", request(R"({"topic_url":"x","metainfo":"x"})"));
+    EXPECT_EQ("error", request(R"({"metainfo":"YmFk"})"));
+    auto const valid = bencode({ { "a", "1" } });
+    for (auto const& bad : { "i1e"s, "le"s, "de"s, valid + "junk" })
+    {
+        EXPECT_EQ("error", request(R"({"metainfo":")"s + tr_base64_encode(bad) + R"("})"));
+    }
+    EXPECT_EQ("error", request(R"({"metainfo":"!)"s + tr_base64_encode(valid) + R"("})"));
+    auto const field = [](std::string_view key, std::string const& value)
+    {
+        return std::to_string(key.size()) + ":" + std::string{ key } + std::to_string(value.size()) + ":" + value;
+    };
+    auto const from_file = [&](std::string const& outside, std::string const& inside)
+    {
+        auto data = bencode({ { "a", "1" } });
+        data.insert(data.size() - 2, inside);
+        data.insert(1, outside);
+        return request(R"({"metainfo":")"s + tr_base64_encode(data) + R"("})");
+    };
+    EXPECT_EQ("unrecognized", from_file({}, {}));
+    for (auto key : { "comment", "comment.utf-8", "publisher-url", "publisher-url.utf-8" })
+    {
+        EXPECT_EQ("matched", from_file(field(key, url), {}));
+    }
+    for (auto key : { "publisher-url", "publisher-url.utf-8" })
+    {
+        EXPECT_EQ("matched", from_file({}, field(key, url)));
+        EXPECT_EQ("ambiguous", from_file(field("comment", url), field(key, url + "1")));
+    }
+    EXPECT_EQ("ambiguous", from_file(field("comment", url) + field("comment.utf-8", url + "1"), {}));
+    auto const long_comment = field("comment", std::string(4097, 'a'));
+    EXPECT_EQ("unrecognized", from_file(long_comment, {}));
+    EXPECT_EQ("matched", from_file(long_comment, field("publisher-url", url)));
+    EXPECT_TRUE(session_->torrents().empty());
 }
 } // namespace libtransmission::test

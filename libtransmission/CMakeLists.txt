@@ -133,6 +133,8 @@ target_sources(${TR_NAME}
         timer-ev.cc
         timer-ev.h
         timer.h
+        topic-discovery.cc
+        topic-discovery.h
         torrent-ctor.cc
         torrent-ctor.h
         torrent-files.cc
