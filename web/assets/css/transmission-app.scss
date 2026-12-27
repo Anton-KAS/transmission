@@ -1763,6 +1763,10 @@ input + .destination-trigger {
     color: var(--color-fg-selected);
   }
 
+  &[aria-selected='true'] {
+    box-shadow: inset 3px 0 currentColor;
+  }
+
   &:focus-visible {
     outline-offset: -2px;
   }
@@ -1777,6 +1781,10 @@ input + .destination-trigger {
 }
 
 .destination-name {
+  white-space: nowrap;
+}
+
+.destination-name:has(+ .destination-path) {
   flex-shrink: 0;
   max-width: 75%;
 }
@@ -1935,12 +1943,6 @@ input + .destination-trigger {
 }
 
 /// UPLOAD DIALOG
-
-#free-space-text {
-  display: inline-block;
-  font-size: smaller;
-  font-style: italic;
-}
 
 .upload-div {
   display: none;

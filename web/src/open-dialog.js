@@ -133,6 +133,7 @@ export class OpenDialog extends EventTarget {
     } catch (error) {
       if (!this.closed) {
         elements.message.textContent = error.message;
+        file_input.focus();
       }
     }
   }

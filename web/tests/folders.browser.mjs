@@ -20,6 +20,11 @@ const torrent = {
   tracker_stats: [],
   trackers: [],
 };
+const file = (data) => ({
+  buffer: Buffer.from(data),
+  mimeType: 'application/x-bittorrent',
+  name: 'test.torrent',
+});
 let browser = null;
 before(async () => {
   browser = await chromium.launch();
@@ -156,11 +161,7 @@ test('failed refresh blocks submission and retry rechecks the selection', async 
   const { button, choose, confirm, open, page, state } = await fixture(t);
   await open();
   await choose();
-  await page.locator('input[type=file]').setInputFiles({
-    buffer: Buffer.from('data'),
-    mimeType: 'application/x-bittorrent',
-    name: 'test.torrent',
-  });
+  await page.locator('input[type=file]').setInputFiles(file('data'));
   state.settings = null;
   await page.clock.fastForward(15_100);
   const retry = page.locator('.destination-retry');
@@ -183,6 +184,18 @@ test('failed refresh blocks submission and retry rechecks the selection', async 
     Buffer.from(state.calls[0].params.metainfo, 'base64').toString(),
     'data',
   );
+});
+
+test('an unreadable batch returns focus to the file picker without submitting', async (t) => {
+  const { choose, open, page, state } = await fixture(t);
+  await open();
+  await choose();
+  const files = page.locator('input[type=file]');
+  await files.setInputFiles(file(''));
+  await page.locator('input[type=url]').press('Enter');
+  await page.locator('.dialog-message:not(:empty)').waitFor();
+  assert.ok(await files.evaluate((input) => input.matches(':focus')));
+  assert.equal(state.calls.length, 0);
 });
 
 test('mixed drop uses one explicit destination for every link and readable file', async (t) => {
@@ -270,7 +283,7 @@ for (const method of ['torrent_add', 'torrent_set_location']) {
 test('long paths stay distinct and selection does not resize the dialog', async (t) => {
   const { button, open, options, page, state } = await fixture(t);
   const similar = ['A', 'B'].map((part) => ({
-    label: `${'abc'.repeat(16)}${part}${'xyz'.repeat(10)}`,
+    label: `Movies\n${'abc'.repeat(16)}${part}${'xyz'.repeat(10)}`,
     path: `/archive/${'parent/'.repeat(7)}${part}/${'child/'.repeat(7)}Movies`,
   }));
   for (const [width, display, colorScheme] of [

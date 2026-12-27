@@ -19,15 +19,8 @@ test('reject the entire configuration on malformed or empty restricted lists', (
   ]) {
     assert.throws(() => parseFolders({ ...config, ...change }));
   }
-  for (const path of [
-    null,
-    42,
-    '',
-    'relative',
-    'C:relative',
-    '/a\0b',
-    '/x\ny',
-  ]) {
+  const invalid = [null, 42, '', 'relative', 'C:relative', '/a\0b', '/x\ny'];
+  for (const path of invalid) {
     const folders = [...config.folders, { path }];
     assert.throws(() => parseFolders({ ...config, folders }));
   }

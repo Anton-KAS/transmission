@@ -349,7 +349,9 @@ export class DestinationPicker {
       name.title = folder.label;
       name.dataset.index = String(index);
       row.append(name);
-      this.observer.observe(name);
+      if (!folder.label.startsWith(`#${index} `)) {
+        this.observer.observe(name);
+      }
     }
     if (display !== 'label') {
       const path = element('span', 'destination-path', folder.path);
