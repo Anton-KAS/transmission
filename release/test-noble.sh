@@ -15,7 +15,7 @@ kas=$(realpath "$2")
 ppa=$(realpath "$3")
 (cd "$kas" && sha256sum -c SHA256SUMS)
 version=$(dpkg-deb -f "$kas"/transmission-common_*.deb Version)
-apt=(apt-get -y --no-remove --no-download --no-install-recommends)
+apt=(apt-get -y --no-remove --no-install-recommends)
 remote=(transmission-remote 127.0.0.1:19091 -n fixture:local-test)
 
 configure() {
@@ -86,7 +86,9 @@ pid=$(systemctl show "$service" -p MainPID --value)
 [[ $(readlink -f "$home/info/settings.json") == "$conf" ]]
 [[ $(stat -c '%U:%G:%a' "$home/downloads") == debian-transmission:debian-transmission:775 ]]
 [[ $(stat -c '%U:%G:%a' "$home/info/") == debian-transmission:debian-transmission:750 ]]
+[[ $(stat -c '%U:%G:%a' "/etc/$service") == root:debian-transmission:2775 ]]
 [[ $(stat -c '%U:%G' "$conf") == debian-transmission:debian-transmission ]]
+[[ $(stat -c %a "$conf") == 6[046]0 ]]
 runuser -u debian-transmission -- test -w "$conf"
 display=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["display"])' "$kas/manifest.json")
 "${remote[@]}" --session-info | grep -F "$display"

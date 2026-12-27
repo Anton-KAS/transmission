@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Internal entry point for the disposable, network-isolated Ubuntu builder.
 set -euo pipefail
+[[ -s /modules && -d /input/.git && $PWD == /home/ubuntu/src && -n ${BUILD_IMAGE:-} ]]
 [[ $(dpkg --print-architecture) == amd64 && $(git rev-parse --show-toplevel) == "$PWD" ]]
 grep -qx 'VERSION_CODENAME=noble' /etc/os-release
 [[ $JOBS =~ ^[1-9][0-9]*$ ]]
@@ -31,6 +32,7 @@ CHANGELOG
 dpkg-buildpackage -b -us -uc -j"$JOBS"
 cmp ../identity.json build/noble/kas-version.json
 cp ../*.deb ../*.buildinfo ../*.changes ../artifacts/
+chmod 0644 build/noble/build/web-folders/index.html
 archive build/noble/build/web-folders transmission-web
 python3 release/verify.py
 (cd ../artifacts && sha256sum -- * > SHA256SUMS && sha256sum --check SHA256SUMS)

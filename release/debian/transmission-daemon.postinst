@@ -14,9 +14,10 @@ if [ "$1" = configure ]; then
         adduser --quiet --system --group --no-create-home --disabled-password \
             --home /var/lib/transmission-daemon debian-transmission
     fi
-    set_perms debian-transmission 0750 /var/lib/transmission-daemon/.config/transmission-daemon
-    set_perms debian-transmission 0775 /var/lib/transmission-daemon/downloads
-    set_perms root 2775 /etc/transmission-daemon
+    # Five digits clear the setuid bit left on directories by the PPA.
+    set_perms debian-transmission 00750 /var/lib/transmission-daemon/.config/transmission-daemon
+    set_perms debian-transmission 00775 /var/lib/transmission-daemon/downloads
+    set_perms root 02775 /etc/transmission-daemon
     if [ -f /etc/transmission-daemon/settings.json ]; then
         set_perms debian-transmission 0660 /etc/transmission-daemon/settings.json
     fi
