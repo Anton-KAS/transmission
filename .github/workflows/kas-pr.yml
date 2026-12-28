@@ -2,6 +2,7 @@ name: KAS pull request
 on:
   pull_request:
     branches: [release/custom]
+    types: [opened, edited, reopened, synchronize]
 
 permissions:
   contents: read
