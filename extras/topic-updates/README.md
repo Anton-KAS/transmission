@@ -125,15 +125,19 @@ after changing settings. Install `topic_feed.py` next to `worker.py`.
   prefix and a magnet enclosure with one 40-digit hexadecimal BTIH. Use
   timezone-aware Atom `updated` values. Entry dates order revisions. The
   worker rejects feeds older than `max_age_seconds`. Each accepted
-  observation expires that many seconds after retrieval. Conflicting hashes at the latest timestamp hold the topic.
+  observation expires that many seconds after retrieval. A feed already near
+  the age limit can therefore supply a revision for almost twice that limit
+  from its publication date. Conflicting hashes at the latest timestamp
+  hold the topic.
 - A fresh observation pins the hash. An installed match confirms the binding
   without contacting the swarm. Otherwise the worker checks the trusted inbox
   and verified cache, then tries magnet, then the optional HTTPS resolver.
-  All candidates must match the topic and pinned hash. Without fresh evidence,
-  the configured HTTPS resolver takes precedence over an old inbox. Without
-  a resolver the inbox can supply a new subscription. An installed Atom
-  subscription waits for fresh evidence before changing hashes. Network results never
-  overwrite the administrator's inbox.
+  All candidates must match the topic and pinned hash.
+- Without fresh Atom evidence a configured HTTPS resolver can independently
+  supply a new hash for that topic. Without a resolver the inbox can supply
+  a new subscription, but an installed Atom subscription waits for fresh
+  feed evidence before changing hashes. Network results never overwrite the
+  administrator's inbox.
 - Magnet discovery uses only the exact intersection of enclosure trackers
   and `trackers`. All other magnet parameters are discarded. Configure public
   trackers only. The worker uses the same supervised Transmission binary for
