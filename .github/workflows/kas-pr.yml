@@ -1,0 +1,62 @@
+name: KAS pull request
+on:
+  pull_request:
+    branches: [release/custom]
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kas-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs: ${{ steps.diff.outputs.docs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        shell: bash
+        run: |
+          # Compare the proposed merge to its first parent, including both sides of renames.
+          git --attr-source=HEAD^1 diff --exit-code --name-only HEAD^1 HEAD -- ':(attr:linguist-generated=true)web/'
+          # rpc-spec.md is installed by CMake and needs the full suite.
+          other=$(git diff --name-only --no-renames HEAD^1 HEAD -- ':!docs/*.md')
+          if [[ -z $other ]] && git diff --quiet HEAD^1 HEAD -- docs/rpc-spec.md; then
+            echo 'docs=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'docs=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  suite:
+    needs: changes
+    if: needs.changes.outputs.docs == 'false'
+    uses: ./.github/workflows/kas-suite.yml
+    with:
+      sha: ${{ github.sha }}
+
+  required:
+    name: KAS CI
+    needs: [changes, suite]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require the full suite unless only documentation changed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DOCS: ${{ needs.changes.outputs.docs }}
+          SUITE: ${{ needs.suite.result }}
+          TESTED: ${{ needs.suite.outputs.sha }}
+        run: |
+          [[ $CHANGES == success && (
+              ($DOCS == true && $SUITE == skipped) ||
+              ($DOCS == false && $SUITE == success && $TESTED == "$GITHUB_SHA")
+          ) ]]

@@ -108,7 +108,7 @@ the regular build regenerates tracked files.
 npm ci
 npm run build
 npm run build:folders
-npm install --no-save --package-lock=false playwright@1.61.1
-npx playwright install chromium
+npm ci --prefix tests
+tests/node_modules/.bin/playwright install chromium --only-shell
 node --test tests/folders.browser.mjs
 ```

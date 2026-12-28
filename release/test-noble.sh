@@ -12,7 +12,7 @@ override=/etc/systemd/system/$service.service.d
 [[ ! -e $home && ! -e /etc/$service && ! -e $override ]]
 scenario=$1
 kas=$(realpath "$2")
-ppa=$(realpath "$3")
+baseline=$(realpath "$3")
 (cd "$kas" && sha256sum -c SHA256SUMS)
 version=$(dpkg-deb -f "$kas"/transmission-common_*.deb Version)
 apt=(apt-get -y --no-remove --no-install-recommends)
@@ -54,8 +54,8 @@ downloads_mode=775
 case "$scenario" in
     fresh)
         for package in daemon cli; do
-            mixed "$kas"/transmission-"$package"_*.deb "$ppa"/transmission-common_*.deb
-            mixed "$ppa"/transmission-"$package"_*.deb "$kas"/transmission-common_*.deb
+            mixed "$kas"/transmission-"$package"_*.deb "$baseline"/transmission-common_*.deb
+            mixed "$baseline"/transmission-"$package"_*.deb "$kas"/transmission-common_*.deb
         done
         "${apt[@]}" install "$kas"/*.deb
         systemctl is-active "$service"
@@ -64,8 +64,9 @@ case "$scenario" in
         [[ $(curl -s -u : -o /dev/null -w '%{http_code}' http://127.0.0.1:9091/transmission/rpc) == 401 ]]
         configure
         ;;
-    active|stopped|disabled|disabled-active)
-        "${apt[@]}" install "$ppa"/*.deb
+    active|stopped|disabled|disabled-active|upgrade)
+        dpkg --compare-versions "$(dpkg-deb -f "$baseline"/transmission-common_*.deb Version)" lt "$version"
+        "${apt[@]}" install "$baseline"/*.deb
         mkdir -p "$override"
         printf '[Service]\nEnvironment=UPGRADE_TEST=1\n' > "$override/local.conf"
         systemctl daemon-reload
@@ -84,8 +85,12 @@ case "$scenario" in
             state=inactive
         fi
         check_service
+        before=$(systemctl show "$service" -p InvocationID --value)
         "${apt[@]}" -o Dpkg::Options::=--force-confold install "$kas"/*.deb
         check_service
+        if [[ $state == active ]]; then
+            [[ -n $before && $(systemctl show "$service" -p InvocationID --value) != "$before" ]]
+        fi
         systemctl start "$service"
         systemctl show "$service" -p Environment | grep -F UPGRADE_TEST=1
         "${remote[@]}" -t all -i | grep -Fi aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -96,6 +101,7 @@ for package in common daemon cli; do
     [[ $(dpkg-query -W -f='${Version}' transmission-"$package") == "$version" ]]
 done
 pid=$(systemctl show "$service" -p MainPID --value)
+[[ $(readlink "/proc/$pid/exe") == /usr/bin/transmission-daemon ]]
 [[ $(stat -c %U "/proc/$pid") == debian-transmission ]]
 [[ $(readlink -f "$home/info/settings.json") == "$conf" ]]
 [[ $(stat -c '%U:%G:%a' "$home/downloads") == debian-transmission:debian-transmission:"$downloads_mode" ]]
