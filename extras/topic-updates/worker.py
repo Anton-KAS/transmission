@@ -80,6 +80,64 @@ def encoded(path):
     return base64.b64encode(raw).decode("ascii")
 
 
+def connect_proxy(url):
+    require(isinstance(url, str) and url, "missing CONNECT proxy")
+    proxy = urlsplit(url)
+    require(
+        proxy.scheme == "http"
+        and proxy.hostname
+        and proxy.port
+        and not proxy.username
+        and not proxy.password
+        and not proxy.query
+        and not proxy.fragment
+        and proxy.path in ("", "/"),
+        "invalid CONNECT proxy",
+    )
+    return proxy
+
+
+def validate_bind(bind, *, allow_wildcard=True):
+    require(
+        isinstance(bind, dict) and set(bind) == {"bind_ipv4", "bind_ipv6"},
+        "expected both helper bind addresses",
+    )
+    try:
+        for key, family in (
+            ("bind_ipv4", socket.AF_INET),
+            ("bind_ipv6", socket.AF_INET6),
+        ):
+            packed = socket.inet_pton(family, bind[key])
+            require(allow_wildcard or any(packed), "wildcard proxy bind")
+    except (TypeError, ValueError, OSError) as exc:
+        raise Hold("invalid helper bind address") from exc
+
+
+def configure_routes(settings):
+    """Expand explicit worker routes before creating the index or any helpers."""
+    if "routes" not in settings:
+        return
+    routes = settings["routes"]
+    require(
+        isinstance(routes, dict)
+        and set(routes) == {"atom", "resolver", "magnet", "payload"}
+        and all(value in ("direct", "proxy") for value in routes.values()),
+        "invalid worker routes",
+    )
+    if "proxy" in routes.values():
+        connect_proxy(settings.get("proxy_url"))
+    if routes["magnet"] == "proxy" or routes["payload"] == "proxy":
+        # HTTP CONNECT alone cannot carry all native peer and UDP traffic.
+        validate_bind(settings.get("proxy_bind"), allow_wildcard=False)
+    for group, kind in (("atom", "atom"), ("sources", "resolver")):
+        for provider in settings.get(group, {}).values():
+            provider["proxy"] = (
+                settings["proxy_url"] if routes[kind] == "proxy" else None
+            )
+            if group == "atom":
+                provider.pop("magnet_bind", None)
+
+
 def fetch_topic(settings, topic):
     return fetch(
         settings, settings["url_prefix"] + topic, "application/x-bittorrent", MAX_META
@@ -104,18 +162,7 @@ def fetch(settings, url, accept, limit):
             endpoint.hostname, endpoint.port or 443, timeout=15
         )
     else:
-        proxy = urlsplit(settings["proxy"])
-        require(
-            proxy.scheme == "http"
-            and proxy.hostname
-            and proxy.port
-            and not proxy.username
-            and not proxy.password
-            and not proxy.query
-            and not proxy.fragment
-            and proxy.path in ("", "/"),
-            "invalid CONNECT proxy",
-        )
+        proxy = connect_proxy(settings["proxy"])
         conn = http.client.HTTPSConnection(proxy.hostname, proxy.port, timeout=15)
         conn.set_tunnel(endpoint.hostname, endpoint.port or 443)
     path = (endpoint.path or "/") + ("?" + endpoint.query if endpoint.query else "")
@@ -260,9 +307,12 @@ def isolated(settings, owner, discovery=None):
             (folder / "topic-metadata.url").write_text(discovery["url"])
             if original := discovery.get("original"):
                 (folder / "topic-original.torrent").write_bytes(original)
-        (folder / "settings.json").write_text(json.dumps(config))
-        # Only the BEP 9 helper may use a provider-specific source address.
         bind = discovery.get("magnet_bind", settings) if discovery else settings
+        if "routes" in settings:
+            route = settings["routes"]["magnet" if discovery else "payload"]
+            config["proxy_url"] = settings["proxy_url"] if route == "proxy" else ""
+            bind = settings["proxy_bind"] if route == "proxy" else settings
+        (folder / "settings.json").write_text(json.dumps(config))
         command = [
             settings["daemon"],
             "-f",
@@ -291,6 +341,9 @@ def isolated(settings, owner, discovery=None):
             *command,
         ]
         env = {k: v for k, v in os.environ.items() if not k.startswith("TR_TOPIC_")}
+        if "routes" in settings:
+            # libcurl also reads no_proxy and scheme-specific proxy variables.
+            env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
         with subprocess.Popen(
             guardian,
             pass_fds=(owner.fileno(),),
@@ -590,16 +643,7 @@ class Sources:
                 "invalid Atom settings",
             )
             if "magnet_bind" in feed:
-                bind = feed["magnet_bind"]
-                require(
-                    isinstance(bind, dict) and set(bind) == {"bind_ipv4", "bind_ipv6"},
-                    "expected both magnet bind addresses",
-                )
-                try:
-                    socket.inet_pton(socket.AF_INET, bind["bind_ipv4"])
-                    socket.inet_pton(socket.AF_INET6, bind["bind_ipv6"])
-                except (TypeError, ValueError, OSError) as exc:
-                    raise Hold("invalid magnet bind address") from exc
+                validate_bind(feed["magnet_bind"])
             self.generation[provider] = hashlib.sha256(
                 json.dumps([self.prefixes[provider], feed], sort_keys=True).encode()
             ).hexdigest()
@@ -847,6 +891,7 @@ class Monitor:
         raw_settings = (config / "topic-worker.json").read_bytes()
         self.generation = hashlib.sha1(raw_settings).hexdigest()
         self.settings = json.loads(raw_settings)
+        configure_routes(self.settings)
         self.root = Path(self.settings["download_dir"]).resolve(strict=True)
         require(
             not self.root.is_relative_to(self.config)

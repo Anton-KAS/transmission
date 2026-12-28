@@ -157,28 +157,53 @@ after changing settings. Install `topic_feed.py` next to `worker.py`.
 
 ### Separate metadata and payload routes
 
-Use a VPN-backed CONNECT proxy in the feed and resolver settings for HTTPS
-requests. The proxy applies only to those requests. By default magnet
-discovery uses the same source addresses as the staging helper. To route
-magnet metadata separately, add this optional object inside `atom.alpha`
-and replace both example addresses with local addresses assigned to the
-metadata route.
+Merge the following optional settings into `topic-worker.json` and restart
+the worker. Replace the example addresses with local deployment values.
 
 ```json
 {
-  "magnet_bind": {
+  "routes": {
+    "atom": "proxy",
+    "resolver": "proxy",
+    "magnet": "proxy",
+    "payload": "direct"
+  },
+  "proxy_url": "http://proxy.example:3128",
+  "proxy_bind": {
     "bind_ipv4": "192.0.2.10",
     "bind_ipv6": "2001:db8::10"
   }
 }
 ```
 
-Only the metadata helper receives these overrides. Payload transfers,
-including staged updates, keep their original bindings. Enforce routing
-for both address families with host or container policy. Binding a source
-address alone cannot guarantee the route for peers, DNS or trackers.
-Keep global proxy variables and a VPN default route out of the payload
-environment. Verify both egress paths before deployment.
+Each route accepts `direct` or `proxy`. Specify all four when enabling
+`routes`. The worker rejects unknown keys, missing routes and invalid modes.
+
+| Route | Traffic |
+| --- | --- |
+| `atom` | HTTPS feed requests |
+| `resolver` | HTTPS requests for a complete torrent by topic ID |
+| `magnet` | Metadata-only helper, including discovery trackers and peers |
+| `payload` | Staging helper, including trackers, web seeds and piece transfers |
+
+- Any `proxy` route requires `proxy_url`, an HTTP proxy with CONNECT support.
+  Atom and resolver requests use that proxy or open a direct TLS connection
+  according to their respective settings. A proxy error never switches that
+  request to direct. Each fallback source follows its own route.
+- For either helper, `direct` disables the native HTTP proxy and uses the
+  top-level `bind_ipv4` and `bind_ipv6`. The `proxy` mode sets Transmission's
+  HTTP(S) proxy and requires both non-wildcard local addresses in `proxy_bind`.
+  Explicit routes override inherited proxy and proxy bypass variables.
+- **Peer and UDP traffic needs a transparent proxy.** Transmission's HTTP
+  proxy covers HTTP(S) trackers and web seeds. For peers, UDP trackers and DHT,
+  configure host or container policy to route the `proxy_bind` addresses
+  through a transparent proxy and block direct egress from those addresses.
+  Binding alone cannot enforce that policy. Verify DNS, IPv4 and IPv6 routes
+  before deployment. For direct payloads keep the default network direct.
+- This setting controls only the worker. Initial downloads and seeding on the
+  managed daemon keep its existing network settings. Without `routes`, the
+  existing per-provider `proxy` and optional `magnet_bind` settings still
+  apply. With `routes`, the choices above take precedence for all providers.
 
 ## Publication and recovery
 

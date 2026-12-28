@@ -41,6 +41,11 @@ class Seed(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        # A forward proxy receives an absolute request target.
+        if self.path.startswith("http://"):
+            self.path = "/" + self.path.split("/", 3)[3]
+            if self.path.startswith("/season/"):
+                self.server.proxied = True
         if self.path.startswith("/announce"):
             data = encode({"interval": 600, "peers": b""})
             self.send_response(200)
@@ -71,7 +76,41 @@ def port():
         return sock.getsockname()[1]
 
 
+ROUTES = {"atom": "proxy", "resolver": "direct", "magnet": "proxy", "payload": "direct"}
+
+
 class TestSource(unittest.TestCase):
+    def test_explicit_source_routes(self):
+        settings = {
+            "routes": dict(ROUTES, magnet="direct"),
+            "proxy_url": "http://proxy.example:3128",
+            "atom": {"alpha": {"proxy": None}},
+            "sources": {"alpha": {"proxy": "http://old.example:3128"}},
+        }
+        for atom, resolver in [("proxy", "direct"), ("direct", "proxy")]:
+            settings["routes"].update(atom=atom, resolver=resolver)
+            worker.configure_routes(settings)
+            for section, route in [("atom", atom), ("sources", resolver)]:
+                self.assertEqual(
+                    settings[section]["alpha"]["proxy"],
+                    settings["proxy_url"] if route == "proxy" else None,
+                )
+
+    def test_invalid_routes_do_not_fall_back(self):
+        for settings in [
+            {"routes": {"atom": "direct"}},
+            {"routes": dict(ROUTES, payload="default")},
+            {"routes": dict(ROUTES, magnet="direct")},
+            {"routes": ROUTES, "proxy_url": "http://proxy.example:3128"},
+            {
+                "routes": ROUTES,
+                "proxy_url": "http://proxy.example:3128",
+                "proxy_bind": {"bind_ipv4": "0.0.0.0", "bind_ipv6": "::"},
+            },
+        ]:
+            with self.subTest(settings=settings), self.assertRaises(worker.Hold):
+                worker.configure_routes(settings)
+
     def test_proxy_does_not_follow_redirect_or_fallback(self):
         options = {
             "url_prefix": "https://source.example/files/",
@@ -400,11 +439,24 @@ class TestWorker(unittest.TestCase):
         feed.update(magnet_bind=route, proxy="http://proxy.example:3128")
         discovery = dict(feed, url=URL)
         with (self.config / "test.owner").open("a") as owner:
-            for request, expected in [(discovery, route), (None, self.settings)]:
+            explicit = dict(
+                self.settings, routes=ROUTES, proxy_url=feed["proxy"], proxy_bind=route
+            )
+            for settings, request, expected in [
+                (self.settings, discovery, route),
+                (self.settings, None, self.settings),
+                (explicit, discovery, route),
+                (explicit, None, self.settings),
+                (
+                    dict(explicit, routes=dict(ROUTES, magnet="direct")),
+                    discovery,
+                    self.settings,
+                ),
+            ]:
                 with (
                     patch.object(subprocess, "Popen", side_effect=Interrupted) as start,
                     self.assertRaises(Interrupted),
-                    worker.isolated(self.settings, owner, request),
+                    worker.isolated(settings, owner, request),
                 ):
                     self.fail("unexpected helper startup")
                 guardian = start.call_args.args[0]
@@ -555,6 +607,26 @@ class TestWorker(unittest.TestCase):
         self.assertEqual(
             sorted(self.toggle(False)["labels"]), ["Series", "topic/personal"]
         )
+
+    def test_explicit_payload_routes(self):
+        self.subscribe(upload=True)
+        settings = self.monitor.settings
+        settings.update(
+            routes=dict(ROUTES),
+            proxy_url=f"http://127.0.0.1:{self.server.server_port}",
+            proxy_bind={"bind_ipv4": "127.0.0.1", "bind_ipv6": "::1"},
+        )
+        self.server.proxied = False
+        for mode, files in [("direct", NEW), ("proxy", {**NEW, "four": b"d" * 1024})]:
+            settings["routes"]["payload"] = mode
+            worker.configure_routes(settings)
+            self.publish(files)
+            with patch.dict(
+                os.environ, {"http_proxy": "http://127.0.0.1:1", "NO_PROXY": "*"}
+            ):
+                self.monitor.poll()
+            self.assert_version(files)
+            self.assertEqual(self.server.proxied, mode == "proxy")
 
     def test_download(self):
         self.subscribe(upload=True)
