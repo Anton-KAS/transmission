@@ -145,6 +145,10 @@ class TestWorker(unittest.TestCase):
         base = Path(temp.name).resolve()
         self.config = base / "config"
         self.dest = base / "downloads"
+        if parent := os.getenv("TR_TEST_PAYLOAD_DIR"):
+            payload = tempfile.TemporaryDirectory(dir=parent)
+            self.addCleanup(payload.cleanup)
+            self.dest = Path(payload.name).resolve()
         self.inbox = self.config / "topic-inbox" / "alpha" / "42.torrent"
         self.inbox.parent.mkdir(parents=True)
         self.live = self.dest / "season"
@@ -759,6 +763,138 @@ class TestWorker(unittest.TestCase):
                 self.monitor.poll()
             self.assert_version(files)
             self.assertEqual(self.server.proxied, mode == "proxy")
+
+    def native(self):
+        self.monitor.close()
+        self.settings["update_mode"] = "native"
+        (self.config / "topic-worker.json").write_text(json.dumps(self.settings))
+        self.monitor = worker.Monitor(self.config)
+        self.rpc = self.monitor.rpc
+
+    def test_native_existing(self):
+        self.native()
+        self.add_existing()
+        self.toggle(True)
+        self.rpc("torrent_start", ids=[self.old])
+        for _ in range(50):
+            if self.rpc.get(self.old)["status"] == 6:
+                break
+            time.sleep(0.1)
+        self.publish(NEW)
+        with patch.object(worker, "stage", side_effect=AssertionError):
+            self.monitor.poll()
+        self.assertEqual(self.server.sent, 32768)
+        self.assertEqual(worker.identity(self.live), self.original)
+        self.assertFalse(list(self.dest.glob(".topic-*")))
+        self.assertEqual({x.name: x.read_bytes() for x in self.live.iterdir()}, NEW)
+        self.assertIsNone(self.rpc.get(self.old))
+        self.assertFalse(self.monitor.lock.exists())
+        self.stop()
+        self.start()
+        (row,) = self.rpc("torrent_get", fields=worker.FIELDS)["torrents"]
+        self.assertIn("Series", row["labels"])
+        self.assertEqual(row["left_until_done"], 0)
+        self.assertNotEqual(row["status"], 0)
+
+    def test_native_rollback(self):
+        self.native()
+        self.subscribe()
+        self.publish(NEW)
+        resume = self.monitor.resume
+
+        def fail_new(digest):
+            if digest != self.old:
+                raise worker.Hold("failed")
+            resume(digest)
+
+        with patch.object(self.monitor, "resume", side_effect=fail_new):
+            self.monitor.poll()
+        self.assert_version(OLD)
+
+    def test_native_interrupted_add(self):
+        self.native()
+        self.subscribe()
+        self.publish(NEW)
+        add = self.rpc.add
+
+        def interrupted(*args):
+            add(*args)
+            raise Interrupted
+
+        with (
+            patch.object(self.rpc, "add", side_effect=interrupted),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.restart()
+        self.assert_version(OLD)
+
+    def interrupt_unlock(self, job):
+        worker.Monitor.unlock(self.monitor, job)
+        raise Interrupted
+
+    def test_native_worker_restart(self):
+        self.native()
+        self.subscribe()
+        self.publish(NEW)
+        with (
+            patch.object(self.monitor, "unlock", side_effect=self.interrupt_unlock),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.assertFalse(self.monitor.lock.exists())
+        self.native()
+        self.monitor.recover()
+        self.monitor.recover()
+        self.assertIsNone(self.rpc.get(self.old))
+        self.assertEqual(self.server.sent, 32768)
+        self.assertEqual(worker.identity(self.live), self.original)
+
+    def test_native_user_intervention(self):
+        self.native()
+        self.subscribe()
+        self.publish(NEW)
+        with (
+            patch.object(self.monitor, "unlock", side_effect=self.interrupt_unlock),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.toggle(False)
+        with self.assertRaises(worker.Hold):
+            self.monitor.recover()
+        self.assertFalse(self.monitor.lock.exists())
+        self.assertFalse(self.rpc.get(self.old)["labels"])
+        self.assertEqual(len(self.rpc("torrent_get", fields=["id"])["torrents"]), 2)
+
+    def test_native_changed_shared_piece(self):
+        self.native()
+        self.subscribe()
+        self.publish({**NEW, "two": OLD["two"][:-1] + b"x"})
+        self.monitor.poll()
+        self.assertFalse(self.monitor.lock.exists())
+        rows = self.rpc("torrent_get", fields=["status"])["torrents"]
+        self.assertEqual([row["status"] for row in rows], [0, 0])
+        self.assertTrue(self.rpc.get(self.old)["left_until_done"])
+
+    def test_native_aligned(self):
+        self.native()
+        aligned = {"one": b"a" * (PIECE * 2)}
+        (self.live / "two").unlink()
+        (self.live / "one").write_bytes(aligned["one"])
+        self.publish(aligned)
+        self.subscribe()
+        self.publish({**aligned, "three": NEW["three"]})
+        self.monitor.poll()
+        self.assertIsNone(self.rpc.get(self.old))
+        self.assertEqual(self.server.sent, len(NEW["three"]))
+
+    def test_native_changed_content(self):
+        self.native()
+        self.subscribe()
+        self.publish({**NEW, "one": b"x" * len(OLD["one"])})
+        self.monitor.poll()
+        self.assert_version(OLD)
+        self.assertEqual(self.server.sent, 0)
 
     def test_download(self):
         self.subscribe(upload=True)

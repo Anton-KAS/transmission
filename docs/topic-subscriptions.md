@@ -1,9 +1,9 @@
 # Follow updates to a torrent topic
 
-Tracking issue #6. Draft #9 includes offline preview and an experimental
+Tracking issue #6. PR #9 introduced offline preview and an experimental
 opt-in [worker and Web UI](../extras/topic-updates/README.md) for a dedicated
 daemon. The worker supports trusted local metadata, configured Atom feeds,
-native magnet metadata discovery and an optional HTTPS resolver. It can publish verified additions and recover interrupted exchanges.
+native magnet metadata discovery and an optional HTTPS resolver. The [update mode](../extras/topic-updates/README.md#update-mode) selects native in-place downloads or staged directory exchange.
 See the linked setup guide for the implemented scope and deployment limits.
 The architecture and user experience below describe the longer-term design.
 
