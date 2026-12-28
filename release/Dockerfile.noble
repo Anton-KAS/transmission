@@ -4,7 +4,7 @@ COPY --from=node /usr/local/ /usr/local/
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     build-essential ca-certificates cmake debhelper fakeroot git libcurl4-openssl-dev \
     libevent-dev libminiupnpc-dev libnatpmp-dev libssl-dev libsystemd-dev pkg-config \
-    python3 zlib1g-dev && rm -rf /var/lib/apt/lists/*
+    locales python3 zlib1g-dev && locale-gen da_DK.UTF-8 fr_FR.UTF-8 ru_RU.UTF-8 && rm -rf /var/lib/apt/lists/*
 USER ubuntu
 WORKDIR /home/ubuntu
 ENV npm_config_cache=/home/ubuntu/npm-cache
