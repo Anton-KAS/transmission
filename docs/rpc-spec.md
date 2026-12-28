@@ -1104,5 +1104,3 @@ Transmission 4.1.1 (`rpc_version_semver` 6.0.1, `rpc_version`: 19)
 | `session_get` | `speed_limit_up` reverted to return an integer
 | `group_get` | `speed_limit_down` reverted to return an integer
 | `group_get` | `speed_limit_up` reverted to return an integer
-
-<!-- Temporary CI cancellation check. -->
