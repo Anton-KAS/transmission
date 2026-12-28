@@ -662,7 +662,7 @@ class Sources:
                     stamp,
                     digest,
                     json.dumps(allowed),
-                    min(updated, now),
+                    now,
                 )
             )
         return entries
@@ -740,6 +740,10 @@ class Sources:
             digest = self.verify(provider, topic, local_meta)
             if digest == current:
                 self.monitor.bind(label, current)
+            if not expected and not remote and feed and current:
+                # A pre-existing inbox cannot order revisions after a feed gap.
+                require(digest == current, "waiting for a fresh Atom revision")
+                return None
             if digest == expected or (not expected and not remote):
                 return local, local_meta, expires
         cache = (

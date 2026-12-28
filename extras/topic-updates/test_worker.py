@@ -280,8 +280,8 @@ class TestWorker(unittest.TestCase):
             "hash_string"
         ]
 
-    def index(self, *hashes, age=0):
-        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    def index(self, *hashes, age=0, feed_age=0):
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - feed_age))
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
         entries = "".join(
             f'<entry><updated>{stamp}</updated><link href="{URL}"/>'
@@ -376,6 +376,22 @@ class TestWorker(unittest.TestCase):
             self.assertEqual(self.sources.resolve("alpha", "42")[1], self.meta)
             remote.assert_called_once()
             magnet.assert_not_called()
+
+    def test_atom_gap_does_not_replay_inbox(self):
+        self.enable_feed()
+        self.sources.settings.pop("sources")
+        self.index(self.digest, age=3600, feed_age=3500)
+        self.assertGreater(
+            self.sources.observation("alpha", "42")[2], time.time() + 3400
+        )
+        self.monitor.db.execute("UPDATE observation SET seen=0")
+        row = {"hash_string": "a" * 40}
+        with self.assertRaisesRegex(worker.Hold, "fresh Atom revision"):
+            self.sources.resolve("alpha", "42", row, "topic/alpha/42/pending")
+        row["hash_string"] = self.digest
+        self.assertIsNone(
+            self.sources.resolve("alpha", "42", row, "topic/alpha/42/pending")
+        )
 
     def test_atom_private_update_uses_https(self):
         self.subscribe()

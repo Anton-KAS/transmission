@@ -124,14 +124,15 @@ after changing settings. Install `topic_feed.py` next to `worker.py`.
 - Each Atom entry needs a unique alternate topic URL matching a configured
   prefix and a magnet enclosure with one 40-digit hexadecimal BTIH. Use
   timezone-aware Atom `updated` values. Entry dates order revisions. The
-  feed timestamp and local observation time limit freshness to
-  `max_age_seconds`. Conflicting hashes at the latest timestamp hold the topic.
+  worker rejects feeds older than `max_age_seconds`. Each accepted
+  observation expires that many seconds after retrieval. Conflicting hashes at the latest timestamp hold the topic.
 - A fresh observation pins the hash. An installed match confirms the binding
   without contacting the swarm. Otherwise the worker checks the trusted inbox
   and verified cache, then tries magnet, then the optional HTTPS resolver.
   All candidates must match the topic and pinned hash. Without fresh evidence,
   the configured HTTPS resolver takes precedence over an old inbox. Without
-  a resolver the inbox can supply the candidate. Network results never
+  a resolver the inbox can supply a new subscription. An installed Atom
+  subscription waits for fresh evidence before changing hashes. Network results never
   overwrite the administrator's inbox.
 - Magnet discovery uses only the exact intersection of enclosure trackers
   and `trackers`. All other magnet parameters are discarded. Configure public
