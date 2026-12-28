@@ -1,4 +1,5 @@
 {
+  "update_mode": "native",
   "daemon": "/example/bin/transmission-daemon",
   "download_dir": "/example/downloads",
   "rpc_port": 9091,

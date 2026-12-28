@@ -68,6 +68,10 @@ class Hold(Exception):
     """No automatic decision is safe."""
 
 
+class VerificationFailed(Hold):
+    """Transmission completed a recheck and found missing data."""
+
+
 def require(condition, reason):
     if not condition:
         raise Hold(reason)
@@ -944,6 +948,13 @@ class Monitor:
         self.generation = hashlib.sha1(raw_settings).hexdigest()
         self.settings = json.loads(raw_settings)
         configure_routes(self.settings)
+        self.mode = self.settings.get("update_mode", "staged")
+        require(self.mode in ("staged", "native"), "invalid update_mode")
+        if self.mode == "native":
+            require(
+                self.settings.get("routes", {}).get("payload", "direct") == "direct",
+                "native updates use the main daemon network",
+            )
         self.root = Path(self.settings["download_dir"]).resolve(strict=True)
         require(
             not self.root.is_relative_to(self.config)
@@ -1035,8 +1046,12 @@ class Monitor:
         # A terminal record is durable before lifting the fence. Replaying a
         # terminal record must never undo a later user action.
         self.checkpoint(phase, job)
-        if phase == "rolled-back" and self.lock.exists():
+        if phase == "rolled-back" and "folder" in job and self.lock.exists():
             self.discard_rollback(job)
+        self.unlock(job)
+        self.db.execute("DELETE FROM journal WHERE id=1")
+
+    def unlock(self, job):
         if self.lock.exists():
             require(
                 self.lock.read_text() == self.lock_value(job),
@@ -1045,7 +1060,6 @@ class Monitor:
             self.lock.unlink()
             sync(self.config)
         self.rpc.key = None
-        self.db.execute("DELETE FROM journal WHERE id=1")
 
     def discard_rollback(self, job):
         try:
@@ -1085,10 +1099,8 @@ class Monitor:
             self.rpc("torrent_verify", ids=[digest])
         # Do not keep cancelling a long queued recheck on each recovery.
         row = self.rpc.wait(digest, self.settings["timeout_seconds"])
-        require(
-            row["left_until_done"] == 0 and all(row["wanted"]),
-            "published verification failed",
-        )
+        if row["left_until_done"] or not all(row["wanted"]):
+            raise VerificationFailed("published verification failed")
         self.guard(row, digest)
         return row
 
@@ -1112,6 +1124,9 @@ class Monitor:
             return
         phase, raw = saved
         job = json.loads(raw)
+        if phase == "reserved":
+            self.finish(job, phase)
+            return
         if phase == "held":
             self.finish(job, phase)
             return
@@ -1169,10 +1184,16 @@ class Monitor:
                 self.resume(job["new"] if phase == "complete" else job["old"])
             self.finish(job, phase)
             return
+        if phase in ("starting", "transferring"):
+            self.transfer_native(job, phase == "starting")
+            return
         if phase == "adding":
             require(self.lock.exists(), "missing publication lock during add")
         self.fence(job)
-        old, new = job["old"], job["new"]
+        old = job["old"]
+        if job.get("native"):
+            self.recover_native(job, phase)
+            return
         visible, private = Path(job["visible"]), Path(job["private"])
         require(
             visible.parent == self.root and private.parent.parent == self.root,
@@ -1189,8 +1210,19 @@ class Monitor:
             return
         # Before the durable decision the old torrent is never detached.
         self.guard(self.rpc.get(old), old)
+        self.remove_candidate(job, phase, pair == original[::-1])
+        if pair != original:
+            self.rpc("torrent_stop", ids=[old])
+            self.rpc.wait(old, self.settings["timeout_seconds"])
+            exchange(visible, private)
+        self.verify(old)
+        self.resume(old)
+        self.finish(job, "rolled-back")
+
+    def remove_candidate(self, job, phase, allowed):
+        new = job["new"]
         if candidate := self.rpc.get(new):
-            require(pair == original[::-1], "unexpected candidate")
+            require(allowed, "unexpected candidate")
             if phase == "adding" and not candidate["labels"]:
                 # A crash can persist .torrent before the first .resume. The
                 # fenced add was exclusive. Require the exact stored payload.
@@ -1216,18 +1248,12 @@ class Monitor:
                 )
             self.rpc("torrent_stop", ids=[new])
             self.detach(new)
-        if pair != original:
-            self.rpc("torrent_stop", ids=[old])
-            self.rpc.wait(old, self.settings["timeout_seconds"])
-            exchange(visible, private)
-        self.verify(old)
-        self.resume(old)
-        self.finish(job, "rolled-back")
 
-    def complete(self, job):
+    def complete(self, job, *, verified=False):
         old, new = job["old"], job["new"]
         self.guard(self.rpc.get(new), new)
-        self.verify(new)
+        if not verified:
+            self.verify(new)
         self.rpc("torrent_set", ids=[new], **job["options"])
         if previous := self.rpc.get(old):
             self.guard(previous, old)
@@ -1258,10 +1284,15 @@ class Monitor:
             and row["tracker_list"] == old["tracker_list"],
             "only unchanged, fully selected active seeds are eligible",
         )
+        self.unique_destination(row, new)
+
+    def unique_destination(self, row, new, *, installed=False):
         for item in self.rpc(
             "torrent_get", fields=["hash_string", "download_dir", "name"]
         )["torrents"]:
-            if item["hash_string"] == digest:
+            if item["hash_string"] == row["hash_string"] or (
+                installed and item["hash_string"] == new
+            ):
                 continue
             other = (Path(item["download_dir"]) / item["name"]).resolve()
             current = self.root / row["name"]
@@ -1295,6 +1326,20 @@ class Monitor:
             "waiting for a trusted observation of the installed hash",
         )
 
+    def track_attempt(self, label, new, previous):
+        attempts, delay = retry_schedule(
+            self.settings, previous, self.settings["poll_seconds"] * 2
+        )
+        self.db.execute(
+            "INSERT OR REPLACE INTO retry VALUES (?,?,?,?)",
+            (
+                label,
+                new,
+                attempts,
+                time.time() + delay,
+            ),
+        )
+
     def update(self, row, label):
         _, provider, topic, _ = label.split("/")
         digest = row["hash_string"]
@@ -1320,6 +1365,10 @@ class Monitor:
         if previous and previous[1] > time.time():
             return
         self.preflight(row, new)
+        if self.mode == "native":
+            self.track_attempt(label, new, previous)
+            self.update_native(row, label, plan, source, meta, expires)
+            return
         require(
             self.backup_count() < self.settings["max_backups"],
             "backup limit reached",
@@ -1348,18 +1397,7 @@ class Monitor:
                 "layout": {str(k): v for k, v in paths(row).items()},
                 "snapshot": {str(k): v for k, v in snapshot.items()},
             }
-        attempts, delay = retry_schedule(
-            self.settings, previous, self.settings["poll_seconds"] * 2
-        )
-        self.db.execute(
-            "INSERT OR REPLACE INTO retry VALUES (?,?,?,?)",
-            (
-                label,
-                new,
-                attempts,
-                time.time() + delay,
-            ),
-        )
+        self.track_attempt(label, new, previous)
         self.checkpoint("staging", job)
         try:
             private, layout = stage(self.settings, row, plan, meta, directory)
@@ -1402,26 +1440,222 @@ class Monitor:
             self.rpc.add(meta, self.root, new, row["labels"])
             self.rpc.wait(new, self.settings["timeout_seconds"])
             current = self.verify(new)
-            require(
-                encoded(Path(current["torrent_file"])) == meta,
-                "new metadata not persisted",
-            )
-            sync(Path(current["torrent_file"]))
-            sync(Path(current["torrent_file"]).parent)
-            self.rpc("torrent_set", ids=[new], **options(row))
-            resume = Path(self.rpc("torrent_stop", ids=[new])["path"])
-            require(
-                not self.rpc.get(new)["error"] and resume.stat().st_size > 0,
-                "resume state not saved",
-            )
-            sync(resume)
-            sync(resume.parent)
-            self.checkpoint("verified", job)
-            self.complete(job)
+            self.commit_candidate(job, current, meta)
             logger.info("Updated %s, retained backup in %s", label, directory.name)
         except Exception:
             self.recover()
             raise
+
+    def commit_candidate(self, job, current, meta):
+        new = job["new"]
+        require(
+            encoded(Path(current["torrent_file"])) == meta,
+            "new metadata not persisted",
+        )
+        sync(Path(current["torrent_file"]))
+        sync(Path(current["torrent_file"]).parent)
+        self.rpc("torrent_set", ids=[new], **job["options"])
+        resume = Path(self.rpc("torrent_stop", ids=[new])["path"])
+        require(
+            not self.rpc.get(new)["error"] and resume.stat().st_size > 0,
+            "resume state not saved",
+        )
+        sync(resume)
+        sync(resume.parent)
+        self.checkpoint("verified", job)
+        self.complete(job, verified=True)
+
+    def native_owner(self, job):
+        old = self.rpc.get(job["old"])
+        self.guard(old, job["old"])
+        require(
+            old["status"] == 0
+            and old["labels"] == job["options"]["labels"]
+            and self.root / old["name"] == Path(job["visible"])
+            and identity(Path(job["visible"])) == job["original_id"],
+            "original changed during native update",
+        )
+        return old
+
+    def check_pair(self, job):
+        # The user may have moved, removed or unsubscribed either entry while
+        # RPC writes were available. Never undo that decision or leave a
+        # session-wide fence behind on a conflict.
+        try:
+            old = self.native_owner(job)
+            self.unique_destination(old, job["new"], installed=True)
+            candidate = self.rpc.get(job["new"])
+            self.guard(candidate, job["new"])
+            require(
+                candidate["labels"] == job["options"]["labels"]
+                and self.root / candidate["name"] == Path(job["visible"]),
+                "candidate changed during transfer",
+            )
+            meta = encoded(Path(candidate["torrent_file"]))
+            require(
+                hashlib.sha256(meta.encode()).hexdigest() == job["metadata_digest"],
+                "candidate metadata changed",
+            )
+            return meta
+        except (Hold, OSError):
+            self.finish(job, "held")
+            raise
+
+    def transfer_native(self, job, starting):
+        new = job["new"]
+        if starting:
+            self.fence(job)
+            self.check_pair(job)
+            try:
+                self.resume(new)
+            except Hold:
+                if self.rpc.get(new)["status"] == 0:
+                    self.checkpoint("adding", job)
+                    self.recover_native(job, "adding")
+                raise
+            self.checkpoint("transferring", job)
+            self.unlock(job)
+
+        # Keep a single deadline across worker restarts. A recovered fence
+        # can be a pending stop. Never restart blindly.
+        while not self.lock.exists() and time.time() < job["deadline"]:
+            candidate = self.rpc.get(new)
+            try:
+                self.native_owner(job)
+                self.guard(candidate, new)
+            except (Hold, OSError):
+                break
+            if (
+                candidate["labels"] != job["options"]["labels"]
+                or candidate["downloaded_ever"] > job["budget"]
+                or candidate["error"] == 3
+                or candidate["status"] == 0
+                or not candidate["left_until_done"]
+            ):
+                break
+            time.sleep(0.5)
+
+        try:
+            self.fence(job)
+        except SOURCE_ERRORS:
+            if self.lock.exists() and self.lock.read_text() == self.lock_value(job):
+                self.unlock(job)
+            raise
+        meta = self.check_pair(job)
+        candidate = self.rpc.get(new)
+        if candidate["status"] == 0 and candidate["error"] != 3:
+            self.finish(job, "held")
+            raise Hold("candidate paused")
+        if (
+            candidate["downloaded_ever"] > job["budget"]
+            or candidate["error"] == 3
+            or (candidate["left_until_done"] and time.time() >= job["deadline"])
+        ):
+            self.checkpoint("aborting", job)
+            self.recover_native(job, "aborting")
+            raise Hold("native transfer failed, timed out or exceeded budget")
+        if candidate["left_until_done"]:
+            self.unlock(job)
+            raise Hold("native download still in progress")
+        self.checkpoint("checking", job)
+        self.check_native(job, meta)
+
+    def check_native(self, job, meta):
+        try:
+            current = self.verify(job["new"])
+            # Shared pieces can include the end of an existing episode.
+            # Check both sets of hashes before retiring the original.
+            self.verify(job["old"])
+        except VerificationFailed:
+            self.finish(job, "held")
+            raise
+        self.commit_candidate(job, current, meta)
+        logger.info("Updated %s in place", job["label"])
+
+    def recover_native(self, job, phase):
+        require(
+            Path(job["visible"]).parent == self.root
+            and identity(Path(job["visible"])) == job["original_id"],
+            "native destination changed",
+        )
+        if phase == "verified":
+            self.complete(job)
+            return
+        old = job["old"]
+        if phase == "checking":
+            self.rpc.wait(old, self.settings["timeout_seconds"])
+            self.check_native(job, self.check_pair(job))
+            return
+        if phase in ("prepared", "aborting"):
+            self.guard(self.rpc.get(old), old)
+            self.rpc("torrent_stop", ids=[old])
+            self.rpc.wait(old, self.settings["timeout_seconds"])
+        self.native_owner(job)
+        self.remove_candidate(job, phase, phase in ("adding", "aborting"))
+        # No filesystem rollback. Never start an incomplete old torrent.
+        try:
+            self.verify(old)
+        except VerificationFailed:
+            self.finish(job, "held")
+            raise
+        self.resume(old)
+        self.finish(job, "rolled-back")
+
+    def update_native(self, row, label, plan, source, meta, expires):
+        old, new = row["hash_string"], plan["hash_string"]
+        visible = self.root / row["name"]
+        original = paths(row)
+        snapshot = inspect(visible, original)
+        timeout = self.settings["timeout_seconds"]
+        job = {
+            "native": True,
+            "budget": self.settings["max_download_bytes"],
+            "old": old,
+            "new": new,
+            "visible": str(visible),
+            "original_id": identity(visible),
+            "options": options(row),
+            "label": label,
+            "key": secrets.token_hex(32),
+            "metadata_digest": hashlib.sha256(meta.encode()).hexdigest(),
+            "reserving": True,
+        }
+        self.checkpoint("reserved", job)
+        try:
+            self.fence(job)
+            self.preflight(row, new)
+            require(encoded(source) == meta and time.time() < expires, "source changed")
+            del job["reserving"]
+            job["promoting"] = True
+            self.checkpoint("prepared", job)
+            self.fence(job)
+            del job["promoting"]
+            self.rpc("torrent_stop", ids=[old])
+            self.rpc.wait(old, timeout)
+            self.native_owner(job)
+            require(inspect(visible, paths(row)) == snapshot, "original changed")
+            self.checkpoint("adding", job)
+            self.rpc.add(meta, self.root, new, row["labels"])
+            candidate = self.rpc.wait(new, timeout)
+            self.guard(candidate, new)
+            layout = paths(candidate)
+            require(
+                candidate["name"] == row["name"]
+                and all(layout.get(k) == v for k, v in original.items())
+                and len({str(p).casefold() for p in layout}) == len(layout)
+                and not any(p.name.casefold().endswith(".part") for p in layout)
+                and candidate["tracker_list"] == row["tracker_list"]
+                and candidate["webseeds"] == row["webseeds"]
+                and candidate["left_until_done"] == plan["estimated_download_bytes"],
+                "unexpected layout, sources or recheck result",
+            )
+            self.rpc("torrent_set", ids=[new], **job["options"])
+            job["deadline"] = time.time() + timeout
+            self.checkpoint("starting", job)
+        except Exception:
+            self.recover()
+            raise
+        self.transfer_native(job, True)
 
     def expire_backups(self):
         for folder, raw in self.db.execute(

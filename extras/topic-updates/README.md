@@ -25,7 +25,7 @@ topic URL cannot be linked by its name or hash alone.
 ## Setup
 
 1. Build the daemon and Web UI from the same commit. Use Python 3.11 or newer
-   on macOS or Linux with atomic directory exchange support. The daemon must
+   on macOS or Linux. Only staged updates require atomic directory exchange. The daemon must
    listen on loopback at the configured RPC port with the default RPC path.
    Keep the configuration and download directories separate. Disable scripts,
    the incomplete directory and watch directory. The daemon suppresses the
@@ -77,6 +77,49 @@ topic URL cannot be linked by its name or hash alone.
 5. Start the torrent when ready. Updates wait until the download is
    complete and actively seeding. After saving the subscription, you can close
    the browser. The worker must stay running.
+
+### Update mode
+
+Set `update_mode` in `topic-worker.json` before starting the worker.
+
+| Value | Behavior |
+| --- | --- |
+| `native` (complete example) | The managed daemon checks and downloads into the existing directory. Works without directory exchange, including on NTFS. |
+| `staged` (default when omitted) | A helper downloads into a private copy. Requires space for the copy and support for atomic directory exchange. |
+
+There is no automatic switch between modes. Finish any pending job before
+changing settings. Both modes use the same subscription, source order,
+preflight checks and download budget. The worker accepts additions to a
+fully selected, actively seeding v1 directory torrent with a unique destination.
+Keep unrelated files and links out of the directory.
+
+In native mode the original entry stays paused while the new torrent
+downloads. You will temporarily see both entries. Transmission reuses verified
+pieces and may download a piece shared with an older episode. The main daemon
+controls queueing, bandwidth and network access. Set `routes.payload` to
+`direct` and configure the daemon itself for direct connectivity. The worker
+rejects a payload proxy in this mode. Feed, resolver and magnet routes remain
+independent. Helper limits and backup settings do not govern native downloads.
+
+During transfer RPC writes are available. Avoid editing the pair or adding a
+third torrent in the same folder. The worker reserves RPC writes during
+preparation and final verification, which can take time on large torrents.
+After both torrents verify, the worker removes only the old entry, keeps
+the files and starts the new entry. Torrent IDs and lifetime statistics change.
+
+**Recovery.** Restart the worker with its original configuration and journal.
+A failed add rolls back to the original after verification. The transfer deadline
+uses `timeout_seconds` and survives restarts. On timeout, local error or excess
+traffic the worker detaches the candidate without deleting data and restarts
+the original only if it verifies. Inspect any leftover additions or partial
+files before retrying. Unexpected files prevent automatic updates. The worker
+processes one update at a time. If ownership changes, a user pauses the
+candidate, or verification fails, inspect both entries before resuming.
+Never delete local data when removing either entry. A changed shared piece
+can overwrite bytes in a previous episode. If the original no longer verifies,
+restore affected files from an independent backup or recheck and repair the
+desired version with Transmission. Native mode has no copy of the original
+bytes. Use staged mode when that guarantee matters.
 
 ### Verify the setup
 
@@ -348,6 +391,8 @@ seeding. The local test suite cannot establish a deployment's VPN route.
 | RPC writes stay blocked after a crash | Follow [publication and recovery](#publication-and-recovery). Keep the original configuration and both directory trees. |
 
 ## Publication and recovery
+
+The following describes staged mode. For native recovery see [Update mode](#update-mode).
 
 - Only complete, actively seeding v1 directory torrents with all files wanted,
   normal file priorities and a unique directory are eligible. Added files must
