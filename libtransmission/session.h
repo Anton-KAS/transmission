@@ -60,6 +60,7 @@
 #include "libtransmission/serializer.h"
 #include "libtransmission/stats.h"
 #include "libtransmission/timer.h"
+#include "libtransmission/topic-discovery.h"
 #include "libtransmission/torrent-queue.h"
 #include "libtransmission/torrents.h"
 #include "libtransmission/tr-assert.h"
@@ -624,6 +625,11 @@ public:
     }
 
     // paths
+
+    [[nodiscard]] auto const& topic_rules() const noexcept
+    {
+        return topic_rules_;
+    }
 
     [[nodiscard]] constexpr std::string const& configDir() const noexcept
     {
@@ -1348,6 +1354,7 @@ private:
 
     // Held for the session's lifetime.
     tr_config_dir_lock const config_dir_lock_;
+    libtransmission::TopicRules const topic_rules_{ libtransmission::TopicRules::load(config_dir_) };
 
     std::string const resume_dir_;
     std::string const torrent_dir_;

@@ -24,6 +24,7 @@
 #include "libtransmission/error.h"
 #include "libtransmission/file.h"
 #include "libtransmission/quark.h"
+#include "libtransmission/topic-discovery.h"
 #include "libtransmission/torrent-magnet.h"
 #include "libtransmission/torrent-metainfo.h"
 #include "libtransmission/torrent.h"
@@ -149,11 +150,15 @@ namespace
 {
 namespace set_metadata_piece_helpers
 {
-[[nodiscard]] tr_variant::Map build_metainfo_except_info_dict(tr_torrent_metainfo const& tm)
+[[nodiscard]] tr_variant::Map build_metainfo_except_info_dict(tr_torrent_metainfo const& tm, std::string_view topic)
 {
     auto top = tr_variant::Map{ 8U };
 
-    if (auto const& val = tm.comment(); !std::empty(val))
+    if (!topic.empty())
+    {
+        top.try_emplace(TR_KEY_comment, topic);
+    }
+    else if (auto const& val = tm.comment(); !std::empty(val))
     {
         top.try_emplace(TR_KEY_comment, val);
     }
@@ -178,7 +183,7 @@ namespace set_metadata_piece_helpers
         announce_list.add_to_map(top);
     }
 
-    if (auto const n_webseeds = tm.webseed_count(); n_webseeds > 0U)
+    if (auto const n_webseeds = tm.webseed_count(); !topic.empty() && n_webseeds > 0U)
     {
         auto webseed_vec = tr_variant::Vector{};
         webseed_vec.reserve(n_webseeds);
@@ -186,6 +191,7 @@ namespace set_metadata_piece_helpers
         {
             webseed_vec.emplace_back(tm.webseed(i));
         }
+        top.try_emplace(TR_KEY_url_list, std::move(webseed_vec));
     }
 
     return top;
@@ -194,14 +200,17 @@ namespace set_metadata_piece_helpers
 // Returns a torrent file and the offset of `info_dict` in it.
 // `info_dict` is copied as it is.
 // Re-encoding a dict that isn't canonical changes its hash.
-[[nodiscard]] std::pair<std::string, size_t> build_metainfo(tr_torrent_metainfo const& tm, std::string_view const info_dict)
+[[nodiscard]] std::pair<std::string, size_t> build_metainfo(
+    tr_torrent_metainfo const& tm,
+    std::string_view const info_dict,
+    std::string_view topic)
 {
     static auto constexpr BencodedInfoKey = std::string_view{ "4:info" };
 
     // entries are written in key order, so the info dict goes between these two
     auto before = tr_variant::Map{};
     auto after = tr_variant::Map{};
-    for (auto& [key, val] : build_metainfo_except_info_dict(tm))
+    for (auto& [key, val] : build_metainfo_except_info_dict(tm, topic))
     {
         auto& map = tr_quark_get_string_view(key) < tr_quark_get_string_view(TR_KEY_info) ? before : after;
         map.try_emplace(key, std::move(val));
@@ -226,6 +235,7 @@ namespace set_metadata_piece_helpers
 [[nodiscard]] bool tr_torrent::use_new_metainfo(tr_error* error)
 {
     using namespace set_metadata_piece_helpers;
+    using namespace std::literals;
 
     auto const& m = metadata_download_;
     TR_ASSERT(m);
@@ -243,7 +253,33 @@ namespace set_metadata_piece_helpers
     }
 
     // checksum passed; now make a torrent file around `metadata`
-    auto const [benc, offset] = build_metainfo(metainfo(), { std::data(metadata), std::size(metadata) });
+    // A private resolver daemon only exports verified metadata. Preserve the
+    // installed transfer sources, never the discovery magnet's tracker list.
+    auto const dir = session->configDir();
+    auto const marker = tr_pathbuf{ dir, "/topic-metadata.url"sv };
+    auto const resolving = tr_sys_path_exists(marker);
+    auto topic = std::string{};
+    auto original = tr_torrent_metainfo{};
+    auto const* outer = &metainfo();
+    if (resolving)
+    {
+        topic = libtransmission::read_topic_file(marker.sv(), 4096);
+        if (topic.empty())
+        {
+            return false;
+        }
+        auto const path = tr_pathbuf{ dir, "/topic-original.torrent"sv };
+        if (tr_sys_path_exists(path))
+        {
+            auto const bytes = libtransmission::read_topic_file(path.sv(), 6U * 1024U * 1024U);
+            if (!original.parse_benc(bytes, error) || original.is_private())
+            {
+                return false;
+            }
+            outer = &original;
+        }
+    }
+    auto const [benc, offset] = build_metainfo(*outer, { std::data(metadata), std::size(metadata) }, topic);
 
     // does this synthetic torrent file parse?
     auto metainfo = tr_torrent_metainfo{};
@@ -265,6 +301,13 @@ namespace set_metadata_piece_helpers
     }
 
     TR_ASSERT(metainfo.info_hash() == info_hash());
+
+    if (resolving)
+    {
+        // Do not install the file, fire scripts or start payload transfers.
+        stop_soon();
+        return !metainfo.is_private() && tr_file_save(tr_pathbuf{ dir, "/topic-result.torrent"sv }.sv(), benc, error);
+    }
 
     // save it
     if (!tr_file_save(torrent_file(), benc, error))

@@ -74,10 +74,17 @@ export class OpenDialog extends EventTarget {
 
   async _onConfirm() {
     const { controller, elements, remote, picker } = this;
-    const { file_input, start_input, url_input } = elements;
+    const {
+      file_input,
+      start_input,
+      url_input,
+      updates_input,
+      message: alert,
+    } = elements;
+    const subscribe = updates_input?.checked;
     const paused = !start_input.checked;
     const files = [...file_input.files];
-    elements.message.textContent = '';
+    alert.textContent = '';
     const urls = url_input.value
       .split('\n')
       .map((url) => url.trim())
@@ -100,27 +107,67 @@ export class OpenDialog extends EventTarget {
       for (const url of urls) {
         items.push({ name: url, params: { filename: url } });
       }
+      if (subscribe && (items.length !== 1 || failures.length > 0)) {
+        throw new Error(
+          'Choose one topic URL or torrent file per subscription.',
+        );
+      }
       if (items.length === 0 && failures.length > 0) {
         throw new Error(failures.join('\n'));
       }
       return items;
     };
-    const send = ({ name, params }, destination) => {
-      return remote.addTorrent(
-        { ...params, download_dir: destination, paused },
-        (response) => {
-          const message = getErrorMessage(response);
-          if (message !== null) {
-            const heading = `Error adding "${name}"`;
-            if (useDownloadFolders) {
-              // Replacing the picker now would cancel other items awaiting a retry.
-              failures.push(`${heading}: ${message}`);
-            } else {
-              showError(heading, message);
+    const send = async ({ name, params }, destination) => {
+      let deadline = null;
+      while (!this.closed) {
+        let pending = null;
+        const reply = await remote.addTorrent(
+          {
+            ...params,
+            download_dir: destination,
+            paused,
+            subscribe,
+          },
+          (response) => {
+            if (subscribe && response?.result?.status === 'resolving') {
+              pending = response.result;
+              return;
             }
+            const message = getErrorMessage(response);
+            if (message !== null) {
+              const heading = `Error adding "${name}"`;
+              if (useDownloadFolders) {
+                // Replacing the picker now would cancel other items awaiting a retry.
+                failures.push(`${heading}: ${message}`);
+              } else {
+                showError(heading, message);
+              }
+            }
+          },
+        );
+        if (!pending || this.closed) {
+          return reply;
+        }
+        deadline ??= Date.now() + pending.timeout_seconds * 1000;
+        if (Date.now() >= deadline) {
+          throw new Error(
+            'Topic metadata is still unavailable. Try again later.',
+          );
+        }
+        alert.textContent = 'Waiting for topic metadata…';
+        await new Promise((resolve) => {
+          setTimeout(resolve, pending.retry_seconds * 1000);
+        });
+        if (useDownloadFolders && !this.closed) {
+          await picker.refresh();
+          if (picker.value !== destination) {
+            throw new Error(
+              'Download folder changed. Confirm the destination again.',
+            );
           }
-        },
-      );
+        }
+      }
+      return null;
     };
     const restorePending = (pending) => {
       const transfer = new DataTransfer();
@@ -136,17 +183,17 @@ export class OpenDialog extends EventTarget {
       url_input.value = links.join('\n');
     };
     try {
-      if (await picker.submit(prepare, send, restorePending)) {
+      if (await picker.submit(prepare, send, restorePending, subscribe)) {
         this.close();
         if (failures.length > 0) {
           showError('Could not add some torrents', failures.join('\n'));
         }
       } else if (!this.closed) {
-        elements.message.textContent = failures.join('\n');
+        alert.textContent = failures.join('\n');
       }
     } catch (error) {
       if (!this.closed) {
-        elements.message.textContent = error.message;
+        alert.textContent = error.message;
         file_input.focus();
       }
     }
@@ -220,6 +267,21 @@ export class OpenDialog extends EventTarget {
     label.setAttribute('for', check.id);
     label.textContent = 'Start when added';
     checkarea.append(label);
+
+    if (this.controller.session_properties.topic_updates === true) {
+      const row = document.createElement('div');
+      const updates = document.createElement('input');
+      updates.type = 'checkbox';
+      updates.id = makeUUID();
+      const description = document.createElement('label');
+      description.htmlFor = updates.id;
+      description.textContent = 'Download updates automatically';
+      row.title =
+        'Choose one configured topic URL or matching torrent file. Remove its topic label to unsubscribe.';
+      row.append(updates, description);
+      workarea.append(row);
+      elements.updates_input = updates;
+    }
 
     return elements;
   }

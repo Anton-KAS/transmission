@@ -1,10 +1,12 @@
 # Transmission KAS
 
-This fork adds an optional **download folder picker** to the [Transmission 4.1.5](https://github.com/transmission/transmission/releases/tag/4.1.5) Web UI. Use it with the official daemon to share a list of destinations across browsers and devices.
+This fork builds on [Transmission 4.1.5](https://github.com/transmission/transmission/releases/tag/4.1.5). The optional **download folder picker** works with the official daemon. Experimental **topic subscriptions** require this fork’s daemon and a separate worker.
 
 **Looking for a download?** Use the [official Transmission releases](https://github.com/transmission/transmission/releases) for the standard client. Check [fork releases](https://github.com/Anton-KAS/transmission/releases) for custom builds.
 
 ## What differs from Transmission 4.1.5
+
+### Download folder picker
 
 | Task | Official Web UI | KAS folder build |
 | --- | --- | --- |
@@ -20,6 +22,25 @@ This fork adds an optional **download folder picker** to the [Transmission 4.1.5
 [Dark theme, mobile and Set Torrent Location screenshots](https://github.com/Anton-KAS/transmission/pull/5)
 
 The picker works with the standard daemon and RPC API. **Restricted mode only affects this Web UI.** Other RPC clients can still specify any path the daemon accepts. Existing torrents keep their current locations.
+
+### Topic subscriptions (experimental)
+
+Transmission 4.1.5 can recheck existing files when you add a newer torrent. This fork can also monitor a configured topic for new files, such as the next episode of a series, while the browser is closed.
+
+In **Add Torrents**, enter one configured topic URL or choose a torrent file. Select the managed folder and check **Download updates automatically**. The checkbox appears only when the daemon advertises topic support and is off by default.
+
+Select one existing torrent and open **Inspector → Info**. Check **Download updates automatically** below **Labels** to subscribe, or clear it to unsubscribe. This preserves the torrent’s pause state and other labels. You do not need to add the torrent again. The torrent must be in the managed folder and its metadata must identify one configured topic. Updates wait until a trusted source confirms the installed hash.
+
+| Before | After |
+| --- | --- |
+| ![Add Torrents before topic subscriptions in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/784af4b32a8346163f198f42d260add5e162f30e/pr-9/before-light.png) | ![Add Torrents with Download updates automatically unchecked in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/784af4b32a8346163f198f42d260add5e162f30e/pr-9/after-light.png) |
+| ![Inspector before in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/a7bc1de5b82f91c700e64a6b69b5d67b21c82a78/pr-9/inspector-before-light.png) | ![Inspector after in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/a7bc1de5b82f91c700e64a6b69b5d67b21c82a78/pr-9/inspector-after-light.png) |
+
+With optional Atom feeds the worker can find a topic automatically and fetch verified metadata through Transmission’s magnet support. Choose the [primary source and fallbacks](../extras/topic-updates/README.md#source-order-and-fallback) for each provider. Atom/magnet, a trusted local file and an HTTPS resolver can each run alone or in any order. No tracker or database dump is bundled. [Worker routes](../extras/topic-updates/README.md#separate-metadata-and-payload-routes) let you choose direct or proxied access independently for feeds, HTTPS resolution, magnet discovery and staged downloads. Proxied peer traffic requires a transparent proxy.
+
+The worker updates complete, actively seeding v1 directory torrents when existing paths and contents stay unchanged. Transmission downloads missing pieces into a private copy. The worker verifies the result before switching directories and keeps the previous version for recovery.
+
+[Complete worker example](../extras/topic-updates/topic-worker.example.json) · [Troubleshooting](../extras/topic-updates/README.md#troubleshooting) · [Setup, trusted sources and recovery](../extras/topic-updates/README.md) · [Light and dark screenshots](https://github.com/Anton-KAS/transmission/pull/9)
 
 ## Build for Ubuntu
 
@@ -44,7 +65,7 @@ CMake writes `build/kas/kas-version.json` and rebuilds the standard UI when inst
 
 Increment `kas` once per published application release and reset `packaging` to 1. For a packaging-only revision increment just `packaging`. On a new upstream base reset both to 1. Before publishing, run `node release/version.mjs --previous path/to/previous-kas.json` with the last published revision of `release/kas.json` to verify the transition. Run `node --test release/version.test.mjs` with `dpkg` installed to include Debian ordering checks. With tests, daemon and utilities enabled, run `ctest --test-dir build/kas -R ^kas- --output-on-failure` to also check the built daemon, startup log and RPC client on Unix.
 
-## Try the Web UI locally
+## Try the folder picker locally
 
 Install Git, Node.js, npm and the Transmission 4.1.5 daemon. On macOS or Linux, start a local test instance with a temporary configuration directory.
 

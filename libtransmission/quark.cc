@@ -170,6 +170,7 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "error"sv, // rpc
     "errorString"sv, // rpc
     "error_string"sv, // rpc
+    "estimated_download_bytes"sv, // rpc
     "eta"sv, // rpc
     "etaIdle"sv, // rpc
     "eta_idle"sv, // rpc
@@ -336,6 +337,7 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "metadata_size"sv, // BEP0009; BT protocol
     "metainfo"sv, // rpc
     "method"sv, // json-rpc
+    "mixed_piece_count"sv, // rpc
     "move"sv, // rpc
     "msg_type"sv, // BT protocol
     "mtimes"sv, // .resume
@@ -426,6 +428,8 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "progress"sv, // .resume, rpc
     "prompt-before-exit"sv, // qt app
     "prompt_before_exit"sv, // qt app
+    "provider_id"sv, // topic discovery
+    "providers"sv, // topic discovery
     "proxy_url"sv, // tr_session::Settings
     "queue-move-bottom"sv, // rpc
     "queue-move-down"sv, // rpc
@@ -630,6 +634,13 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "tier"sv, // rpc
     "time-checked"sv, // .resume
     "time_checked"sv, // .resume
+    "topic_commit"sv, // topic updates
+    "topic_id"sv, // topic discovery
+    "topic_metadata_only"sv, // topic updates
+    "topic_prefix"sv, // topic discovery
+    "topic_updates"sv, // topic updates
+    "topic_url"sv, // topic discovery
+    "topic_verified"sv, // .resume
     "torrent-add"sv, // rpc
     "torrent-added"sv, // rpc
     "torrent-added-notification-enabled"sv, // gtk app, qt app
@@ -670,6 +681,10 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "torrent_start"sv, // rpc
     "torrent_start_now"sv, // rpc
     "torrent_stop"sv, // rpc
+    "torrent_topic_add"sv, // topic updates
+    "torrent_topic_preview"sv, // topic discovery
+    "torrent_topic_set"sv, // topic discovery
+    "torrent_update_preview"sv, // rpc
     "torrent_verify"sv, // rpc
     "torrents"sv, // rpc
     "totalSize"sv, // rpc

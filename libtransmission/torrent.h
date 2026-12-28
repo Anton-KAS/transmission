@@ -198,7 +198,12 @@ struct tr_torrent
         return session->unique_lock();
     }
 
-    void save_resume_file();
+    bool save_resume_file();
+    void checkpoint_resume()
+    {
+        set_dirty();
+        save_resume_file();
+    }
 
     [[nodiscard]] constexpr auto started_recently(time_t const now, time_t recent_secs = 120) const noexcept
     {
@@ -753,6 +758,17 @@ struct tr_torrent
     }
 
     void set_labels(labels_t const& new_labels);
+
+    // Keep the last confirmed binding across an unsubscribe and restart.
+    // This is private resume data. Only the active label opts into polling.
+    [[nodiscard]] std::string_view verified_topic() const noexcept
+    {
+        return verified_topic_;
+    }
+    void set_verified_topic(std::string_view topic)
+    {
+        verified_topic_ = topic;
+    }
 
     /** Return the mime-type (e.g. "audio/x-flac") that matches more of the
         torrent's content than any other mime-type. */
@@ -1344,6 +1360,7 @@ private:
     tr_bitfield checked_pieces_ = tr_bitfield{ 0 };
 
     labels_t labels_;
+    std::string verified_topic_;
 
     tr_torrent_metainfo metainfo_;
 

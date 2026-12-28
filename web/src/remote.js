@@ -91,7 +91,11 @@ export class Remote {
           // The picker must revalidate the original selection before retrying.
           if (
             useDownloadFolders &&
-            ['torrent_add', 'torrent_set_location'].includes(data.method)
+            [
+              'torrent_add',
+              'torrent_topic_add',
+              'torrent_set_location',
+            ].includes(data.method)
           ) {
             return response_argument;
           }
@@ -144,6 +148,18 @@ export class Remote {
       },
     };
     this.sendRequest(o, callback, context);
+  }
+
+  setTopicUpdates(hash, enabled, callback) {
+    return this.sendRequest(
+      {
+        id: 'webui',
+        jsonrpc: RPC._JsonRpcVersion,
+        method: 'torrent_topic_set',
+        params: { hash_string: hash, topic_updates: enabled },
+      },
+      callback,
+    );
   }
 
   setLabels(torrentIds, labels, callback) {
@@ -299,7 +315,10 @@ export class Remote {
       context,
     );
   }
-  addTorrent(params, callback) {
+  addTorrent({ subscribe, ...params }, callback) {
+    if (subscribe === false && params.filename) {
+      params.topic_updates = false;
+    }
     if (params.filename && /^[\da-f]{40}$/i.test(params.filename)) {
       params = {
         ...params,
@@ -310,7 +329,7 @@ export class Remote {
       {
         id: 'webui',
         jsonrpc: RPC._JsonRpcVersion,
-        method: 'torrent_add',
+        method: subscribe ? 'torrent_topic_add' : 'torrent_add',
         params,
       },
       callback ?? (() => this._controller.refreshTorrents()),

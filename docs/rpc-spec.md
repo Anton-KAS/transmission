@@ -556,6 +556,146 @@ Request parameters:
 
 Response parameters: `path`, `name`, and `id`, holding the torrent ID integer
 
+### 3.8 Previewing an updated torrent (fork extension)
+
+`torrent_update_preview` compares a local torrent with a proposed update.
+Send `hash_string` (the installed torrent's 40-digit hexadecimal infohash)
+and `metainfo` (the candidate .torrent encoded in base64, up to 8 MiB encoded).
+No URL is fetched. This call does not start, stop, add or remove torrents,
+run scripts, open payload files or register subscriptions.
+
+| Result field | Type | Meaning |
+|:--|:--|:--|
+| `hash_string` | string | Candidate infohash |
+| `status` | string | `unchanged`, `unsupported`, `manual_review` or `additional_files` |
+| `files_added` | array of strings | New relative paths in candidate order |
+| `size_bytes` | number | Total length of the new files |
+| `mixed_piece_count` | number | Pieces containing both retained and new bytes |
+| `estimated_download_bytes` | number | Total length of distinct candidate pieces touching new files |
+
+Only `additional_files` populates the last four fields. Other statuses return
+an empty list and zero counts. The comparison requires v1 metadata, matching
+root name and privacy, unique paths, unchanged lengths for every retained path,
+and at least one new nonempty file. A different file order is allowed.
+Changes without growth or with missing paths require manual review.
+
+The estimate assumes all new files are absent, all files are wanted and
+every piece containing only retained bytes verifies. It includes the retained
+part of shared pieces and counts a short final piece at its actual length.
+Use the native recheck result for actual remaining data. The estimate cannot
+bound network traffic or account for retries.
+
+Preview requires a piece size of at least 16 KiB and accepts up to 16,384
+files and 4 MiB of expanded file paths.
+Path comparison is bytewise after Transmission path sanitization. It does
+not account for case folding, Unicode normalization or symlinks on disk.
+Even when all lengths match, the candidate can
+change the content of existing files. Clients must independently validate
+the source, filesystem and piece data before considering replacement.
+
+### 3.9 Recognizing a topic (fork extension)
+
+`torrent_topic_preview` is a read-only, offline operation. Supply exactly
+one of `topic_url` (up to 4096 bytes) or `metainfo` (canonical base64 with
+padding, up to 8 MiB encoded, subject to the layout limits in 3.8).
+No installed torrent, feed, snapshot or login is required. The method
+does not follow links, import torrents or create subscriptions.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"torrent_topic_preview","params":{"topic_url":"https://forum.example/topics?id=42"}}
+```
+
+With the [example rules](topic-subscriptions.md#configuring-the-offline-preview)
+the result object is
+
+```json
+{"status":"matched","provider_id":"alpha","topic_id":"42"}
+```
+
+Only `matched` returns the two IDs. A matched file also returns its v1
+`hash_string`. Other results contain just `status`.
+
+| Status | Meaning |
+|:--|:--|
+| `disabled` | No rules configured |
+| `invalid_config` | Provider configuration failed validation |
+| `unrecognized` | No matching prefix |
+| `invalid_topic` | Recognized prefix with an invalid suffix |
+| `ambiguous` | More than one distinct provider/topic pair |
+
+Configuration status takes precedence over parsing the file. With valid
+rules an invalid suffix takes precedence over conflicting matches.
+Invalid parameters and corrupt metainfo produce RPC errors.
+A match only identifies a possible topic. Never treat it as proof of
+authenticity or as permission to contact a host or replace files.
+
+### 3.10 Subscribing to a topic (experimental fork extension)
+
+The daemon sets `session_get.topic_updates` when provider rules are enabled
+and `topic-worker.json` exists. This flag checks neither the contents of the
+worker file nor worker liveness. Configure [worker routes](../extras/topic-updates/README.md#separate-metadata-and-payload-routes)
+in that file. They are outside `session_set` and do not change managed
+daemon network settings.
+
+Use `torrent_topic_add` with the ordinary `torrent_add` parameters and exactly
+one topic URL in `filename` or a base64 torrent in `metainfo`. Select the
+worker's managed directory. For URL subscriptions, enabled Atom discovery
+or an explicit [source order](../extras/topic-updates/README.md#source-order-and-fallback)
+including HTTPS enables worker resolution. Other URL adds need a trusted
+inbox entry. Worker resolution can return `status: "resolving"`, `retry_seconds`
+and `timeout_seconds`. Retry the same request at that interval until success
+or timeout. The worker can only prepare metadata. No torrent is added until
+a client retries successfully. The worker checks `session_get.topic_metadata_only`
+on its isolated helper before submitting a magnet.
+With an explicit network source order, the worker verifies file bindings
+after subscription. A file can start pending even when an inbox file exists. See the
+[worker contract](../extras/topic-updates/README.md) for source requirements.
+
+On success a new torrent returns `torrent_added` and an existing torrent
+newly subscribed by hash returns `hash_string`. Remove its reserved
+`topic/...` label to unsubscribe. For a one-time URL add the Web UI sends
+`topic_updates: false` on `torrent_add`, which allows resolving configured
+topic URLs from the inbox if enabled. Omit the field for normal URL semantics.
+For an installed torrent, call `torrent_topic_set` with exactly two arguments,
+`hash_string` (the installed info hash) and `topic_updates` (boolean).
+Enabling uses the saved metainfo and the managed directory. Disabling works
+even if the inbox entry is missing. Both actions are idempotent and preserve
+other labels and the current run state. The result contains `hash_string`,
+`labels` and `topic_updates`. A new binding awaiting a trusted observation of
+the installed hash also returns `status: "pending"`. The boolean field
+`torrent_get.topic_updates` includes pending subscriptions.
+
+#### Example requests
+
+With the [sample worker settings](../extras/topic-updates/topic-worker.example.json)
+and the provider rules from section 3.9, request a paused subscription.
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"torrent_topic_add","params":{"filename":"https://forum.example/topics?id=42","download_dir":"/example/downloads","paused":true}}
+```
+
+With a running worker and no prepared result yet, the response can be
+
+```json
+{"jsonrpc":"2.0","id":2,"result":{"status":"resolving","retry_seconds":2,"timeout_seconds":300}}
+```
+
+Retry with the original options. Stop retrying when the user cancels or
+the deadline passes. A saved subscription with a pending binding already
+exists and needs no add retry.
+
+To subscribe an existing torrent, substitute its current `hash_string`
+from `torrent_get`. Send `false` for `topic_updates` to unsubscribe.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"torrent_topic_set","params":{"hash_string":"0123456789abcdef0123456789abcdef01234567","topic_updates":true}}
+```
+
+#### Publication lock
+
+During publication the daemon rejects concurrent mutating RPC calls with
+a system error. Read requests remain available.
+
 ## 4  Session requests
 ### 4.1 Session parameters
 | Key | Value Type | Description

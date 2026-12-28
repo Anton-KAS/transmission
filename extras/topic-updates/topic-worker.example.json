@@ -1,0 +1,50 @@
+{
+  "daemon": "/example/bin/transmission-daemon",
+  "download_dir": "/example/downloads",
+  "rpc_port": 9091,
+  "peer_port": 51415,
+  "bind_ipv4": "192.0.2.20",
+  "bind_ipv6": "2001:db8::20",
+  "poll_seconds": 900,
+  "timeout_seconds": 7200,
+  "limit_kbps": 2048,
+  "max_download_bytes": 2147483648,
+  "max_backups": 4,
+  "retention_seconds": 0,
+  "source_order": {
+    "alpha": ["magnet", "inbox", "https"]
+  },
+  "routes": {
+    "atom": "proxy",
+    "resolver": "proxy",
+    "magnet": "proxy",
+    "payload": "direct"
+  },
+  "proxy_url": "http://proxy.example:3128",
+  "proxy_bind": {
+    "bind_ipv4": "192.0.2.10",
+    "bind_ipv6": "2001:db8::10"
+  },
+  "request_seconds": 2,
+  "max_backoff_seconds": 86400,
+  "atom": {
+    "alpha": {
+      "feeds": [
+        "https://feed.example/section.atom"
+      ],
+      "trackers": [
+        "https://tracker.example/announce"
+      ],
+      "timeout_seconds": 45,
+      "max_age_seconds": 172800,
+      "request_ttl_seconds": 300,
+      "dht": false,
+      "pex": false
+    }
+  },
+  "sources": {
+    "alpha": {
+      "url_prefix": "https://resolver.example/download?id="
+    }
+  }
+}

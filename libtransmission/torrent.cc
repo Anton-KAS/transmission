@@ -20,6 +20,7 @@
 #include <fmt/format.h>
 
 #include "libtransmission/transmission.h"
+#include "libtransmission/topic-discovery.h"
 #include "libtransmission/tr-macros.h"
 
 #include "libtransmission/announcer.h"
@@ -689,6 +690,14 @@ void tr_torrent::start_in_session_thread()
     bytes_corrupt_.start_new_session();
     set_dirty();
 
+    // A worker reservation leaves startup to the native resume state. Persist
+    // a subscribed torrent's start before the next periodic checkpoint.
+    if (session->topic_rules().enabled() &&
+        std::any_of(labels().begin(), labels().end(), [](auto label) { return libtransmission::is_topic_label(label.sv()); }))
+    {
+        save_resume_file();
+    }
+
     session->announcer_->startTorrent(this);
     lpdAnnounceAt = now;
     started_.emit(this);
@@ -1024,6 +1033,13 @@ void tr_torrent::init(tr_ctor const& ctor)
                     fmt::arg("error", error.message()),
                     fmt::arg("error_code", error.code())));
         }
+    }
+
+    if (auto const fence = libtransmission::topic_fence(session->configDir()); fence &&
+        (fence->size() != 144 || std::string_view{ *fence }.substr(64, 40) == info_hash_string().sv() ||
+         std::string_view{ *fence }.substr(104) == info_hash_string().sv()))
+    {
+        start_when_stable_ = false;
     }
 
     torrent_announcer = session->announcer_->addTorrent(this, &tr_torrent::on_tracker_response);
@@ -1783,17 +1799,17 @@ void tr_torrent::VerifyMediator::on_verify_done(bool const aborted)
 
 // ---
 
-void tr_torrent::save_resume_file()
+bool tr_torrent::save_resume_file()
 {
     // Resume files belong to the session that holds the config dir.
     if (!is_dirty() || !session->mayWriteConfigDir())
     {
-        return;
+        return !is_dirty();
     }
 
     set_dirty(false);
     auto helper = ResumeHelper{ *this };
-    tr_resume::save(this, helper);
+    return tr_resume::save(this, helper);
 }
 
 // --- Completeness

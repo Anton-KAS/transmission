@@ -958,7 +958,9 @@ int tr_daemon::start([[maybe_unused]] bool foreground)
 
     /* maybe add a watchdir */
     auto watchdir = std::unique_ptr<Watchdir>{};
-    if (settings_map->value_if<bool>(TR_KEY_watch_dir_enabled).value_or(false))
+    if (!tr_sys_path_exists(tr_pathbuf{ config_dir_, "/topic-worker.json"sv }) &&
+        !tr_sys_path_exists(tr_pathbuf{ config_dir_, "/topic-commit.lock"sv }) &&
+        settings_map->value_if<bool>(TR_KEY_watch_dir_enabled).value_or(false))
     {
         auto const force_generic = settings_map->value_if<bool>(TR_KEY_watch_dir_force_generic).value_or(false);
 

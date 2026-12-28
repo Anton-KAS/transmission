@@ -5,6 +5,7 @@
 
 import { FileRow } from './file-row.js';
 import { Formatter } from './formatter.js';
+import { getErrorMessage } from './remote.js';
 import { Torrent } from './torrent.js';
 import { Utils, createTextualTabsContainer, setTextContent } from './utils.js';
 
@@ -34,6 +35,10 @@ export class Inspector extends EventTarget {
     this.file_torrent = null;
     this.file_torrent_n = null;
     this.file_rows = null;
+    this.topic_request = null;
+    this.elements.info.updates.addEventListener('change', () =>
+      this._setTopicUpdates(),
+    );
     this.elements.dismiss.addEventListener('click', () => this.close());
     Object.seal(this);
 
@@ -118,7 +123,18 @@ export class Inspector extends EventTarget {
       elements[name] = append_row(text);
     }
 
-    return elements;
+    const topic = document.createElement('div');
+    topic.className = 'inspector-topic';
+    topic.hidden = true;
+    const label = document.createElement('label');
+    const updates = document.createElement('input');
+    updates.type = 'checkbox';
+    label.append(updates, 'Download updates automatically');
+    const feedback = document.createElement('div');
+    feedback.setAttribute('role', 'status');
+    topic.append(label, feedback);
+    root.append(topic);
+    return { ...elements, feedback, topic, updates };
   }
 
   static _createListPage(list_type, list_id) {
@@ -197,7 +213,11 @@ export class Inspector extends EventTarget {
     for (const t of this.torrents) {
       t.removeEventListener(key, callback);
     }
+    const [previous] = this.torrents;
     this.torrents = [...torrents];
+    if (this.torrents.length !== 1 || previous !== this.torrents[0]) {
+      this.elements.info.feedback.textContent = '';
+    }
     for (const t of this.torrents) {
       t.addEventListener(key, callback);
     }
@@ -216,6 +236,12 @@ export class Inspector extends EventTarget {
 
     if (ids && ids.length > 0) {
       const fields = ['id', ...Torrent.Fields.StatsExtra];
+      if (
+        controller.session_properties.topic_updates === true &&
+        ids.length === 1
+      ) {
+        fields.push('topic_updates');
+      }
       if (Inspector._needsExtraInfo(torrents)) {
         fields.push(...Torrent.Fields.InfoExtra);
       }
@@ -245,7 +271,84 @@ export class Inspector extends EventTarget {
     }
   }
 
+  _updateTopicUpdates() {
+    const { info } = this.elements;
+    const [torrent] = this.torrents;
+    info.topic.hidden =
+      this.torrents.length !== 1 ||
+      this.controller.session_properties.topic_updates !== true;
+    if (info.topic.hidden) {
+      return;
+    }
+    const subscribed = torrent.getTopicUpdates();
+    info.updates.checked =
+      this.topic_request?.torrent === torrent
+        ? this.topic_request.enabled
+        : subscribed;
+    info.updates.disabled =
+      typeof subscribed !== 'boolean' ||
+      this.topic_request !== null ||
+      !torrent.getHashString() ||
+      (!subscribed && torrent.needsMetaData());
+  }
+
+  async _setTopicUpdates() {
+    const [torrent] = this.torrents;
+    const { info } = this.elements;
+    const enabled = info.updates.checked;
+    const hash = torrent.getHashString();
+    this.topic_request = { enabled, torrent };
+    info.feedback.textContent = '';
+    this._updateTopicUpdates();
+    const selected = () =>
+      !this.closed &&
+      this.torrents.length === 1 &&
+      this.torrents[0] === torrent;
+    const showMessage = (message) => {
+      if (selected()) {
+        info.feedback.textContent = message;
+      }
+    };
+    try {
+      const http = await this.controller.remote.setTopicUpdates(
+        hash,
+        enabled,
+        (response) => {
+          const result = response?.result;
+          if (
+            result?.hash_string === hash &&
+            result.topic_updates === enabled &&
+            Array.isArray(result.labels)
+          ) {
+            torrent.refresh({ labels: result.labels, topic_updates: enabled });
+            if (result.status === 'pending') {
+              showMessage(
+                'Updates require confirmation of this torrent’s hash from the trusted source.',
+              );
+            }
+          } else {
+            showMessage(
+              (response && getErrorMessage(response)) ||
+                'Could not change topic updates.',
+            );
+          }
+        },
+      );
+      if (!http) {
+        showMessage(
+          'Connection lost. Check the subscription after reconnecting.',
+        );
+      }
+    } finally {
+      if (!this.closed) {
+        this.topic_request = null;
+        this._updateTopicUpdates();
+      }
+    }
+  }
+
   _updateInfo() {
+    this._updateTopicUpdates();
     const none = 'None';
     const mixed = 'Mixed';
     const unknown = 'Unknown';

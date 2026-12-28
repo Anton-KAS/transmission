@@ -12,11 +12,18 @@ const hash = 'a'.repeat(40);
 const magnet = `magnet:?xt=urn:btih:${hash}`;
 const link = 'https://example.test/a.torrent';
 const torrent = {
+  comment: link,
   download_dir: '/old',
+  file_stats: [],
+  files: [],
+  hash_string: hash,
   id: 7,
   labels: [],
+  metadata_percent_complete: 1,
   name: 'Example',
+  peers: [],
   status: 0,
+  topic_updates: false,
   tracker_stats: [],
   trackers: [],
 };
@@ -31,7 +38,7 @@ before(async () => {
 });
 after(() => browser.close());
 
-async function fixture(t, root = '../build/web-folders') {
+async function fixture(t, root = '../build/web-folders', topics = false) {
   const page = await browser.newPage({ hasTouch: true });
   page.setDefaultTimeout(4000);
   const errors = [];
@@ -40,7 +47,12 @@ async function fixture(t, root = '../build/web-folders') {
     await page.close();
     assert.deepEqual(errors, []);
   });
-  const state = { calls: [], reads: 0, settings: config };
+  const state = {
+    calls: [],
+    reads: 0,
+    settings: config,
+    torrent: { ...torrent },
+  };
   await page.route('**/*', (route) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
@@ -63,6 +75,7 @@ async function fixture(t, root = '../build/web-folders') {
         return reply({
           download_dir: '/default',
           start_added_torrents: true,
+          topic_updates: topics,
           version: '4.1.5 (004527f)',
         });
       case 'torrent_get':
@@ -70,7 +83,7 @@ async function fixture(t, root = '../build/web-folders') {
           removed: [],
           torrents: [
             params.fields,
-            params.fields.map((field) => torrent[field] ?? 0),
+            params.fields.map((field) => state.torrent[field] ?? 0),
           ],
         });
       case 'free_space':
@@ -78,9 +91,34 @@ async function fixture(t, root = '../build/web-folders') {
           return state.delay.resolve(reply);
         }
         return reply({ path: params.path, size_bytes: 123_456_789 });
+      case 'torrent_topic_set': {
+        state.calls.push({ method, params });
+        if (state.rejectTopic) {
+          return route.fulfill({
+            json: { error: { message: 'No topic found' } },
+          });
+        }
+        const labels = params.topic_updates ? [`topic/alpha/42/${hash}`] : [];
+        state.torrent.labels = labels;
+        state.torrent.topic_updates = params.topic_updates;
+        return reply({
+          hash_string: hash,
+          labels,
+          topic_updates: params.topic_updates,
+        });
+      }
+      case 'torrent_topic_add':
       case 'torrent_add':
       case 'torrent_set_location':
         state.calls.push({ method, params });
+        if (state.resolveOnce) {
+          state.resolveOnce = false;
+          return reply({
+            retry_seconds: 1,
+            status: 'resolving',
+            timeout_seconds: 30,
+          });
+        }
         if (state.rejectLink && params.filename) {
           return route.fulfill({
             json: { error: { message: 'Link rejected' } },
@@ -448,3 +486,92 @@ test('long paths stay distinct and selection does not resize the dialog', async 
     await page.locator('.dialog-dismiss-button').click();
   }
 });
+
+test('topic subscription is opt-in and survives folder retry', async (t) => {
+  const { page, open, choose, confirm, state } = await fixture(
+    t,
+    '../build/web-folders',
+    true,
+  );
+  await open();
+  const checkbox = page.getByLabel('Download updates automatically');
+  assert.equal(await checkbox.isChecked(), false);
+  await checkbox.check();
+  await page.locator('input[type=url]').fill(link);
+  await choose();
+  state.afterConflict = config;
+  await confirm.click();
+  await checkbox.waitFor({ state: 'detached' });
+  assert.equal(state.calls.length, 2);
+  assert.deepEqual(state.calls[0], state.calls[1]);
+  assert.equal(state.calls[0].method, 'torrent_topic_add');
+  assert.equal(state.calls[0].params.filename, link);
+});
+
+test('inspector toggles one saved torrent and restores its state on failure', async (t) => {
+  const { page, state } = await fixture(t, '../build/web-folders', true);
+  await page.locator('#torrent-list li').first().click();
+  await page.locator('#toolbar-inspector').click();
+  const checkbox = page.getByLabel('Download updates automatically');
+  await checkbox.check();
+  await page
+    .locator('.inspector-info-page')
+    .getByText(`topic/alpha/42/${hash}`)
+    .waitFor();
+  assert.equal(await checkbox.isChecked(), true);
+  await checkbox.uncheck();
+  await page
+    .locator('.inspector-info-page')
+    .getByText(`topic/alpha/42/${hash}`)
+    .waitFor({ state: 'hidden' });
+  assert.equal(await checkbox.isChecked(), false);
+  state.rejectTopic = true;
+  await checkbox.click();
+  await page.getByText('No topic found').waitFor();
+  assert.equal(await checkbox.isChecked(), false);
+  assert.deepEqual(
+    state.calls,
+    [true, false, true].map((enabled) => ({
+      method: 'torrent_topic_set',
+      params: { hash_string: hash, topic_updates: enabled },
+    })),
+  );
+});
+
+test('inspector hides topic subscriptions on older daemons', async (t) => {
+  const { page } = await fixture(t);
+  await page.locator('#torrent-list li').first().click();
+  await page.locator('#toolbar-inspector').click();
+  await page.locator('.inspector-info-page').waitFor();
+  assert.equal(
+    await page.getByLabel('Download updates automatically').isVisible(),
+    false,
+  );
+});
+
+for (const cancel of [true, false]) {
+  test(`topic URL wait ${cancel ? 'cancels without adding' : 'retries with the original options'}`, async (t) => {
+    const { page, open, confirm, state } = await fixture(
+      t,
+      'public_html',
+      true,
+    );
+    await open();
+    await page.getByLabel('Download updates automatically').check();
+    await page.locator('input[type=url]').fill(link);
+    state.resolveOnce = true;
+    await confirm.click();
+    await page.getByText('Waiting for topic metadata…').waitFor();
+    if (cancel) {
+      await page.getByRole('button', { exact: true, name: 'Cancel' }).click();
+    }
+    await page.clock.fastForward(1500);
+    await page
+      .getByText('Waiting for topic metadata…')
+      .waitFor({ state: 'detached' });
+    assert.equal(state.calls.length, cancel ? 1 : 2);
+    if (!cancel) {
+      assert.deepEqual(state.calls[0], state.calls[1]);
+    }
+  });
+}
