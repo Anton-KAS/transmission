@@ -108,8 +108,11 @@ After both torrents verify, the worker removes only the old entry, keeps
 the files and starts the new entry. Torrent IDs and lifetime statistics change.
 
 **Recovery.** Restart the worker with its original configuration and journal.
-A failed add rolls back to the original after verification. A download timeout
-leaves the candidate and partial data in place for another poll. The worker
+A failed add rolls back to the original after verification. The transfer deadline
+uses `timeout_seconds` and survives restarts. On timeout, local error or excess
+traffic the worker detaches the candidate without deleting data and restarts
+the original only if it verifies. Inspect any leftover additions or partial
+files before retrying. Unexpected files prevent automatic updates. The worker
 processes one update at a time. If ownership changes, a user pauses the
 candidate, or verification fails, inspect both entries before resuming.
 Never delete local data when removing either entry. A changed shared piece

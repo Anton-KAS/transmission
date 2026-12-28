@@ -850,6 +850,31 @@ class TestWorker(unittest.TestCase):
         self.assertEqual(self.server.sent, 32768)
         self.assertEqual(worker.identity(self.live), self.original)
 
+    def test_native_timeout_after_restart(self):
+        self.native()
+        self.subscribe()
+        self.publish(NEW)
+        self.server.gate = threading.Event()
+        self.server.release = threading.Event()
+        self.addCleanup(self.server.release.set)
+        with (
+            patch.object(self.monitor, "unlock", side_effect=self.interrupt_unlock),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.native()
+        with (
+            patch.object(worker.time, "time", return_value=time.time() + 60),
+            self.assertRaisesRegex(worker.Hold, "timed out"),
+        ):
+            self.monitor.recover()
+        self.server.release.set()
+        self.assertFalse(self.monitor.lock.exists())
+        self.assertFalse(self.monitor.db.execute("SELECT 1 FROM journal").fetchone())
+        self.assertIsNotNone(self.rpc.get(self.old))
+        self.assertNotEqual(self.rpc.get(self.old)["status"], 0)
+        self.assertEqual(len(self.rpc("torrent_get", fields=["id"])["torrents"]), 1)
+
     def test_native_user_intervention(self):
         self.native()
         self.subscribe()

@@ -68,6 +68,10 @@ class Hold(Exception):
     """No automatic decision is safe."""
 
 
+class VerificationFailed(Hold):
+    """Transmission completed a recheck and found missing data."""
+
+
 def require(condition, reason):
     if not condition:
         raise Hold(reason)
@@ -1095,10 +1099,8 @@ class Monitor:
             self.rpc("torrent_verify", ids=[digest])
         # Do not keep cancelling a long queued recheck on each recovery.
         row = self.rpc.wait(digest, self.settings["timeout_seconds"])
-        require(
-            row["left_until_done"] == 0 and all(row["wanted"]),
-            "published verification failed",
-        )
+        if row["left_until_done"] or not all(row["wanted"]):
+            raise VerificationFailed("published verification failed")
         self.guard(row, digest)
         return row
 
@@ -1514,10 +1516,9 @@ class Monitor:
             self.checkpoint("transferring", job)
             self.unlock(job)
 
-        # Timeout or tracker outage leaves the transfer with Transmission.
-        # A recovered fence can be a pending stop. Never restart blindly.
-        deadline = time.monotonic() + self.settings["timeout_seconds"]
-        while not self.lock.exists():
+        # Keep a single deadline across worker restarts. A recovered fence
+        # can be a pending stop. Never restart blindly.
+        while not self.lock.exists() and time.time() < job["deadline"]:
             candidate = self.rpc.get(new)
             try:
                 self.native_owner(job)
@@ -1532,7 +1533,6 @@ class Monitor:
                 or not candidate["left_until_done"]
             ):
                 break
-            require(time.monotonic() < deadline, "native download still in progress")
             time.sleep(0.5)
 
         try:
@@ -1543,13 +1543,17 @@ class Monitor:
             raise
         meta = self.check_pair(job)
         candidate = self.rpc.get(new)
-        if candidate["downloaded_ever"] > job["budget"] or candidate["error"] == 3:
-            self.rpc("torrent_stop", ids=[new])
-            self.finish(job, "held")
-            raise Hold("native transfer failed or exceeded budget")
-        if candidate["status"] == 0:
+        if candidate["status"] == 0 and candidate["error"] != 3:
             self.finish(job, "held")
             raise Hold("candidate paused")
+        if (
+            candidate["downloaded_ever"] > job["budget"]
+            or candidate["error"] == 3
+            or (candidate["left_until_done"] and time.time() >= job["deadline"])
+        ):
+            self.checkpoint("aborting", job)
+            self.recover_native(job, "aborting")
+            raise Hold("native transfer failed, timed out or exceeded budget")
         if candidate["left_until_done"]:
             self.unlock(job)
             raise Hold("native download still in progress")
@@ -1562,7 +1566,7 @@ class Monitor:
             # Shared pieces can include the end of an existing episode.
             # Check both sets of hashes before retiring the original.
             self.verify(job["old"])
-        except Hold:
+        except VerificationFailed:
             self.finish(job, "held")
             raise
         self.commit_candidate(job, current, meta)
@@ -1582,18 +1586,17 @@ class Monitor:
             self.rpc.wait(old, self.settings["timeout_seconds"])
             self.check_native(job, self.check_pair(job))
             return
-        if phase == "prepared":
+        if phase in ("prepared", "aborting"):
             self.guard(self.rpc.get(old), old)
             self.rpc("torrent_stop", ids=[old])
             self.rpc.wait(old, self.settings["timeout_seconds"])
         self.native_owner(job)
-        self.remove_candidate(job, phase, phase == "adding")
+        self.remove_candidate(job, phase, phase in ("adding", "aborting"))
         # No filesystem rollback. Never start an incomplete old torrent.
         try:
             self.verify(old)
-        except Hold:
-            if self.rpc.get(old)["left_until_done"]:
-                self.finish(job, "held")
+        except VerificationFailed:
+            self.finish(job, "held")
             raise
         self.resume(old)
         self.finish(job, "rolled-back")
@@ -1647,6 +1650,7 @@ class Monitor:
                 "unexpected layout, sources or recheck result",
             )
             self.rpc("torrent_set", ids=[new], **job["options"])
+            job["deadline"] = time.time() + timeout
             self.checkpoint("starting", job)
         except Exception:
             self.recover()
