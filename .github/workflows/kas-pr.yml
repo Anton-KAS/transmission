@@ -25,18 +25,14 @@ jobs:
         shell: bash
         run: |
           # Compare the proposed merge to its first parent, including both sides of renames.
-          git diff --exit-code --name-only HEAD^1 HEAD -- web/package.json.buildonly 'web/public_html/transmission-app.*'
-          git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/paths"
-          docs=true
-          while IFS= read -r -d '' path; do
-            case "$path" in
-              docs/rpc-spec.md) ;; # installed by CMake
-              docs/*.md) continue ;;
-            esac
-            docs=false
-            break
-          done < "$RUNNER_TEMP/paths"
-          echo "docs=$docs" >> "$GITHUB_OUTPUT"
+          git --attr-source=HEAD^1 diff --exit-code --name-only HEAD^1 HEAD -- ':(attr:linguist-generated=true)web/'
+          # rpc-spec.md is installed by CMake and needs the full suite.
+          other=$(git diff --name-only --no-renames HEAD^1 HEAD -- ':!docs/*.md')
+          if [[ -z $other ]] && git diff --quiet HEAD^1 HEAD -- docs/rpc-spec.md; then
+            echo 'docs=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'docs=false' >> "$GITHUB_OUTPUT"
+          fi
 
   suite:
     needs: changes

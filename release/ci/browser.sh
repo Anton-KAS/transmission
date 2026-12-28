@@ -4,7 +4,7 @@ set -euo pipefail
 out=$(realpath "$1")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp release/ci/package*.json web/tests/folders.browser.mjs "$work/"
+cp web/tests/{package*.json,folders.browser.mjs} "$work/"
 cd "$work"
 npm ci
 node --version

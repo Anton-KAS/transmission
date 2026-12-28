@@ -22,9 +22,7 @@ override_dh_auto_configure:
 		-DUSE_SYSTEM_DHT=OFF -DUSE_SYSTEM_PSL=OFF
 	test "$$(node -p "require('./$(obj)/kas-version.json').debianVersion")" = "$$(dpkg-parsechangelog -SVersion)"
 
-override_dh_auto_build:
-	cmake --build $(obj) --parallel $(JOBS) --target libtransmission-test libtransmission-app-test transmission-daemon transmission-cli \
-		transmission-remote transmission-create transmission-edit transmission-show transmission-web
+execute_after_dh_auto_build:
 	cd $(obj)/web && KAS_WEB_VERSION="$$(node -p "require('../kas-version.json').display")" npm run build:folders
 
 override_dh_auto_test:
