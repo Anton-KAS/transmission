@@ -689,6 +689,7 @@ class Sources:
         )
         self.dump_cache = {}
         self.matches = {}
+        self.history_complete = True
         for provider, feed in self.feeds.items():
             require(
                 isinstance(feed["feeds"], list)
@@ -767,6 +768,7 @@ class Sources:
     def index_installed(self, rows):
         wanted = {r["hash_string"] for r in rows}
         self.matches = {}
+        self.history_complete = True
         for provider in self.feeds:
             prefix = self.prefixes[provider]
             dump = {}
@@ -780,8 +782,7 @@ class Sources:
                         "Automatic linking deferred: unavailable snapshot for %s",
                         provider,
                     )
-                    self.matches.clear()
-                    break
+                    self.history_complete = False
             for digest in wanted:
                 topics = self.db.execute(
                     "SELECT topic FROM history WHERE provider=? AND prefix=? AND digest=? LIMIT 2",
@@ -795,14 +796,13 @@ class Sources:
                     )
         links = self.config / "topic-links"
         for path in links.glob("*"):
-            if (
-                re.fullmatch("[0-9a-f]{40}", path.name)
-                and len(self.matches.get(path.name, ())) != 1
+            if re.fullmatch("[0-9a-f]{40}", path.name) and (
+                not self.history_complete or len(self.matches.get(path.name, ())) != 1
             ):
                 path.unlink(missing_ok=True)
         expires = int(time.time()) + 2 * self.settings["poll_seconds"]
         for digest, matches in self.matches.items():
-            if len(matches) == 1:
+            if self.history_complete and len(matches) == 1:
                 ((provider, topic),) = matches
                 url = self.prefixes[provider] + topic
                 publish(
@@ -968,7 +968,7 @@ class Sources:
                 not matches or (provider, topic) in matches,
                 "conflicting topic history",
             )
-            unique = matches == {(provider, topic)}
+            unique = self.history_complete and matches == {(provider, topic)}
             if current != expected:
                 installed = encoded(Path(row["torrent_file"]))
                 preview = self.monitor.rpc("torrent_topic_preview", metainfo=installed)

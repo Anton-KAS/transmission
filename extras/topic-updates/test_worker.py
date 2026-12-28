@@ -905,6 +905,7 @@ class TestWorker(unittest.TestCase):
     def test_binding_no_guess(self):
         dump = self.config / "history.xml"
         self.binding_setup(dump=dump)
+        dump.write_text("<root/>")
         self.index(self.old)
         self.sources.index_installed(self.rows)
         with self.assertRaises(worker.Hold):
@@ -919,6 +920,10 @@ class TestWorker(unittest.TestCase):
         self.sources.index_installed(self.rows)
         with self.assertRaises(worker.Hold):
             self.toggle(True)
+        with self.assertRaisesRegex(worker.Hold, "conflicting topic history"):
+            self.sources.resolve(
+                "alpha", "43", self.rpc.get(self.old), "topic/alpha/43/pending"
+            )
         self.monitor.db.execute("DELETE FROM history")
         for raw in [
             f'<root><torrent id="42"><old hash="{self.old}"/><del/></torrent></root>',
