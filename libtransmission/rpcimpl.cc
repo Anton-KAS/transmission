@@ -2000,8 +2000,39 @@ bool add_topic(
         65536U);
     auto const parsed = tr_variant_serde::json().parse(config);
     auto const* root = parsed ? parsed->get_if<tr_variant::Map>() : nullptr;
-    auto const path = tr_pathbuf{ session->configDir(), "/topic-inbox/"sv, match.provider, '/', match.topic, ".torrent"sv };
-    auto bytes = libtransmission::read_topic_file(path.sv(), 6U * 1024U * 1024U);
+    auto const provider = tr_quark_new(match.provider);
+    auto const order_key = tr_quark_new("source_order"sv);
+    auto const* orders = root ? root->find_if<tr_variant::Map>(order_key) : nullptr;
+    auto const* order = orders ? orders->find_if<tr_variant::Vector>(provider) : nullptr;
+    if ((root && root->contains(order_key) && !orders) || (orders && orders->contains(provider) && (!order || order->empty())))
+    {
+        return fail("Invalid topic source order"sv);
+    }
+    auto const allows = [order](std::string_view source)
+    {
+        return !order ||
+            std::any_of(
+                order->begin(),
+                order->end(),
+                [source](tr_variant const& entry) { return entry.value_if<std::string_view>() == source; });
+    };
+    auto const inbox = allows("inbox"sv);
+    auto const magnet = allows("magnet"sv);
+    auto const https = allows("https"sv);
+    if (order && order->size() != static_cast<size_t>(inbox) + magnet + https)
+    {
+        return fail("Invalid or duplicate topic source"sv);
+    }
+    auto const* feeds = root ? root->find_if<tr_variant::Map>(tr_quark_new("atom"sv)) : nullptr;
+    auto const* feed = feeds && magnet ? feeds->find_if<tr_variant::Map>(provider) : nullptr;
+    auto const use_worker = order ? magnet || https : feeds && feeds->contains(provider);
+    // With multiple sources the worker owns source selection and hash binding.
+    auto bytes = std::string{};
+    if (inbox && (!subscribe || !use_worker || (!order && from_file)))
+    {
+        auto const path = tr_pathbuf{ session->configDir(), "/topic-inbox/"sv, match.provider, '/', match.topic, ".torrent"sv };
+        bytes = libtransmission::read_topic_file(path.sv(), 6U * 1024U * 1024U);
+    }
     auto const valid_destination = [&](tr_torrent const* existing)
     {
         auto const managed = root ? root->value_if<std::string_view>(TR_KEY_download_dir).value_or(""sv) : ""sv;
@@ -2016,8 +2047,7 @@ bool add_topic(
         }
         return !managed.empty() && tr_sys_path_is_same(tr_pathbuf{ managed }, tr_pathbuf{ destination });
     };
-    auto const* feeds = root ? root->find_if<tr_variant::Map>(tr_quark_new("atom"sv)) : nullptr;
-    if (subscribe && !from_file && feeds && feeds->contains(tr_quark_new(match.provider)))
+    if (subscribe && !from_file && use_worker)
     {
         if (!valid_destination(nullptr))
         {
@@ -2044,15 +2074,14 @@ bool add_topic(
             {
                 return fail("Start the configured topic worker to resolve this URL"sv);
             }
-            auto const* feed = feeds->find_if<tr_variant::Map>(tr_quark_new(match.provider));
-            if (!feed)
+            if (magnet && !feed)
             {
                 return fail("Invalid topic feed configuration"sv);
             }
             data->args_out.try_emplace(TR_KEY_status, "resolving"sv);
             data->args_out.try_emplace(
                 tr_quark_new("timeout_seconds"sv),
-                feed->value_if<int64_t>(tr_quark_new("request_ttl_seconds"sv)).value_or(300));
+                (feed ? feed : root)->value_if<int64_t>(tr_quark_new("request_ttl_seconds"sv)).value_or(300));
             data->args_out.try_emplace(
                 tr_quark_new("retry_seconds"sv),
                 root->value_if<int64_t>(tr_quark_new("request_seconds"sv)).value_or(2));

@@ -639,20 +639,23 @@ daemon network settings.
 
 Use `torrent_topic_add` with the ordinary `torrent_add` parameters and exactly
 one topic URL in `filename` or a base64 torrent in `metainfo`. Select the
-worker's managed directory. Without Atom, a URL needs a trusted inbox
-entry. With Atom, a URL can return `status: "resolving"`, `retry_seconds`
+worker's managed directory. For URL subscriptions, enabled Atom discovery
+or an explicit [source order](../extras/topic-updates/README.md#source-order-and-fallback)
+including HTTPS enables worker resolution. Other URL adds need a trusted
+inbox entry. Worker resolution can return `status: "resolving"`, `retry_seconds`
 and `timeout_seconds`. Retry the same request at that interval until success
 or timeout. The worker can only prepare metadata. No torrent is added until
 a client retries successfully. The worker checks `session_get.topic_metadata_only`
 on its isolated helper before submitting a magnet.
-Without an inbox entry a file starts with a pending binding. See the
+With an explicit network source order, the worker verifies file bindings
+after subscription. A file can start pending even when an inbox file exists. See the
 [worker contract](../extras/topic-updates/README.md) for source requirements.
 
 On success a new torrent returns `torrent_added` and an existing torrent
 newly subscribed by hash returns `hash_string`. Remove its reserved
 `topic/...` label to unsubscribe. For a one-time URL add the Web UI sends
 `topic_updates: false` on `torrent_add`, which allows resolving configured
-topic URLs from the inbox. Omit the field for normal URL semantics.
+topic URLs from the inbox if enabled. Omit the field for normal URL semantics.
 For an installed torrent, call `torrent_topic_set` with exactly two arguments,
 `hash_string` (the installed info hash) and `topic_updates` (boolean).
 Enabling uses the saved metainfo and the managed directory. Disabling works

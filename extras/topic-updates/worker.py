@@ -597,10 +597,50 @@ class Sources:
         self.db = monitor.db
         self.config = monitor.config
         self.settings = monitor.settings
-        self.feeds = self.settings.get("atom", {})
+        self.orders = self.settings.get("source_order", {})
+        require(isinstance(self.orders, dict), "invalid source_order")
+        feeds = self.settings.get("atom", {})
+        resolvers = self.settings.get("sources", {})
+        self.prefixes = {}
+        if feeds or self.orders:
+            rules = json.loads((self.config / "topic-providers.json").read_text())
+            self.prefixes = {
+                x["provider_id"]: x["topic_prefix"] for x in rules["providers"]
+            }
+        for provider, order in self.orders.items():
+            require(
+                provider in self.prefixes
+                and isinstance(order, list)
+                and order
+                and all(source in ("inbox", "magnet", "https") for source in order)
+                and len(set(order)) == len(order)
+                and ("magnet" not in order or provider in feeds)
+                and (
+                    "https" not in order
+                    or (
+                        provider in resolvers
+                        and resolvers[provider].get("url_prefix")
+                        and "proxy" in resolvers[provider]
+                    )
+                ),
+                "invalid or unconfigured source_order",
+            )
+        self.feeds = {
+            p: f
+            for p, f in feeds.items()
+            if p not in self.orders or "magnet" in self.orders[p]
+        }
+        self.request_ttls = {
+            p: f.get("request_ttl_seconds", 300) for p, f in self.feeds.items()
+        }
+        for provider, order in self.orders.items():
+            if "https" in order and provider not in self.feeds:
+                self.request_ttls[provider] = self.settings.get(
+                    "request_ttl_seconds", 300
+                )
         self.request_interval = (
             self.settings.get("request_seconds", 2)
-            if self.feeds
+            if self.request_ttls
             else self.settings["poll_seconds"]
         )
         require(
@@ -611,20 +651,19 @@ class Sources:
             "invalid request interval",
         )
         self.base = self.config / "topic-requests"
-        self.prefixes = {}
-        if self.feeds:
-            rules = json.loads((self.config / "topic-providers.json").read_text())
-            self.prefixes = {
-                x["provider_id"]: x["topic_prefix"] for x in rules["providers"]
-            }
-        self.generation = {}
-        for provider, feed in self.feeds.items():
+        for provider, ttl in self.request_ttls.items():
             require(
                 provider in self.prefixes
                 and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", provider)
-                and type(feed.get("request_ttl_seconds", 300)) is int
-                and feed.get("request_ttl_seconds", 300) > self.request_interval
-                and isinstance(feed["feeds"], list)
+                and type(ttl) is int
+                and ttl > self.request_interval,
+                "invalid topic request settings",
+            )
+            (self.base / provider).mkdir(parents=True, exist_ok=True)
+        self.generation = {}
+        for provider, feed in self.feeds.items():
+            require(
+                isinstance(feed["feeds"], list)
                 and all(isinstance(url, str) for url in feed["feeds"])
                 and 0 < len(feed["feeds"]) <= 64
                 and isinstance(feed["trackers"], list)
@@ -647,7 +686,6 @@ class Sources:
             self.generation[provider] = hashlib.sha256(
                 json.dumps([self.prefixes[provider], feed], sort_keys=True).encode()
             ).hexdigest()
-            (self.base / provider).mkdir(parents=True, exist_ok=True)
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS observation (generation TEXT,topic TEXT,stamp INTEGER,digest TEXT,trackers TEXT,seen REAL,PRIMARY KEY(generation,topic,stamp,digest))"
         )
@@ -792,29 +830,13 @@ class Sources:
         if current and expected == current:
             self.monitor.bind(label, current)
             return None
-        local_meta = encoded(local) if local.exists() else None
-        if local_meta:
-            digest = self.verify(provider, topic, local_meta)
-            if digest == current:
-                self.monitor.bind(label, current)
-            if not expected and not remote and feed and current:
-                # A pre-existing inbox cannot order revisions after a feed gap.
-                require(digest == current, "waiting for a fresh Atom revision")
-                return None
-            if digest == expected or (not expected and not remote):
-                return local, local_meta, expires
-        cache = (
-            self.config
-            / "topic-cache"
-            / self.monitor.generation
-            / provider
-            / topic
-            / ((current or "new") + ".torrent")
+        order = self.orders.get(provider)
+        # Preserve the old resolver-first policy during a feed gap unless
+        # the administrator has explicitly selected a source order.
+        sources = order or ("inbox", "magnet", "https")
+        cache_dir = (
+            self.config / "topic-cache" / self.monitor.generation / provider / topic
         )
-        if expected and cache.exists():
-            cached = encoded(cache)
-            if self.verify(provider, topic, cached) == expected:
-                return cache, cached, expires
 
         def checked(meta):
             self.verify(provider, topic, meta, expected)
@@ -837,46 +859,76 @@ class Sources:
                 )
             )
 
-        meta = None
-        if trackers and (
-            not row
-            or (
-                not row["is_private"]
-                and active_seed(row)
-                and self.monitor.bound(label, current)
-            )
-        ):
-            meta = self.attempt(f"magnet:{generation}:{topic}:{expected}", magnet)
-        if not meta and remote:
-            meta = self.attempt(
-                f"https:{self.monitor.generation}:{provider}:{topic}:{expected}",
-                lambda: checked(
-                    base64.b64encode(fetch_topic(remote, topic)).decode("ascii")
-                ),
-            )
-        require(meta, "no matching metadata available")
-        publish(cache, base64.b64decode(meta))
-        return cache, meta, expires
+        def https():
+            return checked(base64.b64encode(fetch_topic(remote, topic)).decode("ascii"))
+
+        for source in sources:
+            if source == "inbox":
+                if not local.exists():
+                    continue
+                try:
+                    meta = encoded(local)
+                    digest = self.verify(provider, topic, meta)
+                except SOURCE_ERRORS:
+                    logger.warning("Rejected inbox entry for %s/%s", provider, topic)
+                    continue
+                if digest == current:
+                    self.monitor.bind(label, current)
+                if expected and digest != expected:
+                    continue
+                if not expected:
+                    if not order and remote:
+                        continue
+                    if feed and current and digest != current:
+                        if "https" in sources and remote:
+                            continue
+                        raise Hold("waiting for a fresh Atom revision")
+                    if digest == current:
+                        return None
+                return local, meta, expires
+            if source == "magnet":
+                if not trackers or (
+                    row
+                    and (
+                        row["is_private"]
+                        or not active_seed(row)
+                        or not self.monitor.bound(label, current)
+                    )
+                ):
+                    continue
+                fetch_meta = magnet
+                key = f"magnet:{generation}:{topic}:{expected}"
+            else:
+                if not remote:
+                    continue
+                fetch_meta = https
+                key = f"https:{self.monitor.generation}:{provider}:{topic}:{expected}"
+            # Keep each verified cache entry at its source's priority.
+            cache = cache_dir / source / ((current or "new") + ".torrent")
+            if expected and cache.exists():
+                try:
+                    return cache, checked(encoded(cache)), expires
+                except SOURCE_ERRORS:
+                    pass
+            meta = self.attempt(key, fetch_meta)
+            if meta:
+                publish(cache, base64.b64decode(meta))
+                return cache, meta, expires
+        raise Hold("no matching metadata available")
 
     def requests(self):
-        for provider, feed in self.feeds.items():
+        for provider, ttl in self.request_ttls.items():
             for path in (self.base / provider).glob("*.request"):
                 topic = path.stem
                 if not re.fullmatch(r"[1-9][0-9]{0,18}", topic):
                     continue
                 try:
-                    if time.time() - path.stat().st_mtime > feed.get(
-                        "request_ttl_seconds", 300
-                    ):
+                    deadline = path.stat().st_mtime + ttl
+                    if time.time() >= deadline:
                         path.unlink()
                         continue
                     _, meta, expires = self.resolve(provider, topic)
-                    deadline = int(
-                        min(
-                            expires,
-                            path.stat().st_mtime + feed.get("request_ttl_seconds", 300),
-                        )
-                    )
+                    deadline = int(min(expires, deadline))
                     require(deadline > time.time(), "expired URL resolution")
                     header = f"{self.monitor.generation}\n{deadline}\n".encode()
                     publish(path.with_suffix(".ready"), header + base64.b64decode(meta))
@@ -1471,7 +1523,7 @@ def main():
                     )
                 )
                 if (
-                    monitor.sources.feeds
+                    monitor.sources.request_ttls
                     and not monitor.lock.exists()
                     and not monitor.db.execute("SELECT 1 FROM journal").fetchone()
                 ):

@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from itertools import permutations
 from pathlib import Path
 from unittest.mock import patch
 
@@ -227,13 +228,13 @@ class TestWorker(unittest.TestCase):
         self.proc.terminate()
         self.proc.wait(10)
 
-    def publish(self, files, url=URL):
+    def publish(self, files, url=URL, *, private=True):
         self.server.files = files
         data = b"".join(files.values())
         info = {
             "name": "season",
             "files": [{"length": len(v), "path": [k]} for k, v in files.items()],
-            "private": 1,
+            "private": int(private),
             "piece length": PIECE,
             "pieces": b"".join(
                 hashlib.sha1(data[i : i + PIECE]).digest()
@@ -331,6 +332,137 @@ class TestWorker(unittest.TestCase):
         feed = f'<feed xmlns="http://www.w3.org/2005/Atom"><updated>{now}</updated>{entries}</feed>'
         with patch.object(worker, "fetch", return_value=feed.encode()):
             self.sources.refresh()
+
+    def test_source_order_permutations(self):
+        names = ("inbox", "magnet", "https")
+        for size in range(1, 4):
+            for order in permutations(names, size):
+                self.settings["source_order"] = {"alpha": list(order)}
+                self.enable_feed()
+                self.assertEqual("alpha" in self.sources.feeds, "magnet" in order)
+                if "magnet" in order:
+                    self.index(self.digest)
+                # The first available source wins. Include complete failure.
+                for failures in range(size + 1):
+                    calls = []
+
+                    def receive(source, calls=calls, failures=failures):
+                        calls.append(source)
+                        if len(calls) <= failures:
+                            raise worker.Hold("offline")
+                        return self.raw if source == "https" else self.meta
+
+                    self.monitor.db.execute("DELETE FROM cooldown")
+                    with (
+                        self.subTest(order=order, failures=failures),
+                        patch.object(
+                            worker, "encoded", side_effect=lambda path: receive("inbox")
+                        ),
+                        patch.object(
+                            worker,
+                            "fetch_topic",
+                            side_effect=lambda *_: receive("https"),
+                        ),
+                        patch.object(
+                            worker,
+                            "resolve_magnet",
+                            side_effect=lambda *_: receive("magnet"),
+                        ),
+                        patch.object(worker, "publish"),
+                        patch.object(worker.logger, "warning"),
+                    ):
+                        if failures == size:
+                            with self.assertRaises(worker.Hold):
+                                self.sources.resolve("alpha", "42")
+                        else:
+                            self.assertEqual(
+                                self.sources.resolve("alpha", "42")[1], self.meta
+                            )
+                        self.assertEqual(calls, list(order[: failures + 1]))
+
+    def test_source_order_rejects_invalid_settings(self):
+        for order in ([], ["inbox", "inbox"], ["bad"], ["https"], ["magnet"], "inbox"):
+            self.monitor.settings["source_order"] = {"alpha": order}
+            with self.subTest(order=order), self.assertRaises(worker.Hold):
+                worker.Sources(self.monitor)
+
+    def test_source_order_magnet_only_update(self):
+        self.settings["source_order"] = {"alpha": ["magnet"]}
+        self.publish(OLD, private=False)
+        self.enable_feed()
+        self.subscribe(upload=True)
+        row = self.rpc.get(self.old)
+        label = row["labels"][0]
+        self.assertTrue(label.endswith("/pending"))
+        self.index(self.old, age=60)
+        self.monitor.update(row, label)
+        self.assertTrue(self.monitor.bound(label, self.old))
+        self.publish(NEW, private=False)
+        meta = worker.encoded(self.inbox)
+        digest = self.rpc("torrent_topic_preview", metainfo=meta)["hash_string"]
+        self.index(digest)
+        with (
+            patch.object(worker, "resolve_magnet", return_value=meta) as magnet,
+            patch.object(worker, "fetch_topic") as https,
+        ):
+            self.monitor.update(row, label)
+            magnet.assert_called_once()
+            https.assert_not_called()
+        self.assert_version(NEW)
+        self.assertEqual(self.server.sent, 32768)
+
+    def test_source_order_https_only_url(self):
+        self.settings["source_order"] = {"alpha": ["https"]}
+        self.settings["request_ttl_seconds"] = 90
+        self.enable_feed()
+        self.publish(NEW)
+        params = {"filename": URL, "download_dir": str(self.dest), "paused": True}
+        with (
+            patch.object(worker, "fetch_topic", return_value=self.raw) as https,
+            patch.object(worker, "fetch") as feed,
+        ):
+            self.assertEqual(
+                self.rpc("torrent_topic_add", **params)["timeout_seconds"], 90
+            )
+            self.monitor.poll()
+            result = self.rpc("torrent_topic_add", **params)
+            self.assertEqual(result["torrent_added"]["hash_string"], self.digest)
+            feed.assert_not_called()
+            https.assert_called_once()
+
+    def test_source_order_inbox_only_url(self):
+        self.settings["source_order"] = {"alpha": ["inbox"]}
+        self.enable_feed()
+        with patch.object(worker, "fetch") as network:
+            result = self.rpc(
+                "torrent_topic_add",
+                filename=URL,
+                download_dir=str(self.dest),
+                paused=True,
+            )
+            self.assertEqual(result["torrent_added"]["hash_string"], self.digest)
+            self.monitor.poll()
+            network.assert_not_called()
+
+    def test_source_order_fallback_cache_does_not_override_primary(self):
+        self.settings["source_order"] = {"alpha": ["https", "magnet"]}
+        self.enable_feed()
+        self.index(self.digest)
+        with (
+            patch.object(
+                worker, "fetch_topic", side_effect=[worker.Hold("offline"), self.raw]
+            ) as https,
+            patch.object(worker, "resolve_magnet", return_value=self.meta) as magnet,
+        ):
+            self.assertEqual(
+                self.sources.resolve("alpha", "42")[0].parent.name, "magnet"
+            )
+            self.monitor.db.execute("DELETE FROM cooldown")
+            self.assertEqual(
+                self.sources.resolve("alpha", "42")[0].parent.name, "https"
+            )
+            self.assertEqual(https.call_count, 2)
+            magnet.assert_called_once()
 
     def test_atom_url_wait_and_cache(self):
         self.enable_feed()

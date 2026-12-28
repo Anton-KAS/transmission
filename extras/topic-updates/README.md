@@ -12,7 +12,7 @@ through RPC.
 | Starting point | What to configure |
 | --- | --- |
 | Local trusted publisher | Use the base settings below and publish the current file in the [inbox](#trusted-sources). No feed or network resolver is required. |
-| Topic URL with automatic discovery | Start with the [complete worker example](topic-worker.example.json). Configure the feeds and tracker allowlist. Remove `sources` if you have no HTTPS resolver. |
+| Topic URL with automatic discovery | Start with the [complete worker example](topic-worker.example.json). Configure the feeds and tracker allowlist. If you have no HTTPS resolver, remove `sources` and `"https"` from the [source order](#source-order-and-fallback). |
 | Existing torrent or local file | Use either setup. The saved metadata must identify one topic. The worker needs trusted evidence of the installed hash before replacing it. |
 
 The complete example uses provider `alpha` from the
@@ -104,8 +104,8 @@ wait for the next run.
 
 A trusted publisher can atomically replace
 `$CONFIG_DIR/topic-inbox/<provider_id>/<topic_id>.torrent`. Match the URL
-inside the metadata to a configured rule. Without Atom, a topic URL requires
-an existing inbox entry. A local file with a unique hint can start without
+inside the metadata to a configured rule. A URL subscription needs an inbox entry unless Atom or
+an explicit HTTPS source order enables worker resolution. A local file with a unique hint can start without
 one. In that case the worker must observe its exact hash from a trusted source before
 accepting a newer version. A missing historical hash leaves it pending.
 There is no dependency on a database dump.
@@ -136,9 +136,59 @@ Without a global `routes` block, each feed provider and resolver needs
 its own `proxy` field. Supply an HTTP proxy with CONNECT support or set
 `proxy` to JSON null for a direct route. Omit `token_env` for public endpoints. Other endpoints receive
 the named bearer token over TLS. Redirects and proxy fallback are disabled.
-An unavailable endpoint holds the update. Only use publishers
+An unavailable endpoint falls through to the next enabled source. Only use publishers
 authorized to select the payload. Matching a metadata comment alone gives
 no assurance of provenance. The source proxy covers metadata only.
+
+### Source order and fallback
+
+Use `source_order` in `topic-worker.json` to choose metadata sources per
+provider. The first entry is primary. Remaining entries are fallbacks,
+in order. Restart the worker after changing the file. The separate
+[`routes` settings](#separate-metadata-and-payload-routes) control how
+each source connects.
+
+```json
+{
+  "source_order": {
+    "alpha": ["magnet", "inbox", "https"]
+  }
+}
+```
+
+| Example for `alpha` | Behavior |
+| --- | --- |
+| `["magnet"]` | Discover the hash through Atom and request metadata from peers. |
+| `["inbox"]` | Use only the trusted local file. No feed, resolver or discovery swarm. |
+| `["https"]` | Request the file by topic ID, including on URL add. No feed is needed. |
+| `["inbox", "https"]` | Prefer the local file. Try HTTPS if the file is absent or invalid. |
+| `["https", "inbox"]` | Prefer HTTPS. Use the local file if the resolver fails. |
+| `["https", "magnet", "inbox"]` | Try HTTPS, then peer metadata, then the trusted local file. |
+
+You can use any of the 15 combinations and orderings. Omitted sources are disabled
+for that provider, even if configured elsewhere. The worker rejects empty
+lists, duplicate or unknown sources and missing provider rules. Include
+`atom.alpha` for `magnet` and `sources.alpha` for `https`. When removing a
+source from the complete example, remove its name from the list as well.
+
+- When `magnet` is enabled, Atom polling runs independently of the order.
+  A fresh unambiguous hash constrains **every** source, including those
+  before magnet. The order controls metadata retrieval. An installed match
+  needs no retrieval. Without `magnet`, that provider's feeds are not polled.
+- A missing, failed, ineligible or cooling-down source lets the worker try
+  the next one. Cached metadata is checked at its own source's position.
+  A valid result ends the search, even if unchanged. For example, an
+  unchanged inbox placed first without Atom can mask a newer HTTPS revision.
+  Put the authoritative publisher first.
+- Conflicting fresh Atom hashes hold the update. During a feed gap an
+  installed Atom subscription cannot change hashes from an old inbox alone.
+  HTTPS can independently supply the revision if enabled. A private installed
+  torrent skips magnet. A failed transfer or unsafe layout follows the
+  normal recovery rules and cannot trigger publication from another source.
+- For providers without an explicit order, the original behavior applies.
+  A pinned revision uses a matching inbox first, then magnet and HTTPS.
+  Without a pin, a configured HTTPS resolver has priority for updates.
+  One-time URL adds use only the inbox and require it to be enabled.
 
 ### Optional Atom discovery
 
@@ -181,8 +231,8 @@ after changing settings. Install `topic_feed.py` next to `worker.py`.
   from its publication date. Conflicting hashes at the latest timestamp
   hold the topic.
 - A fresh observation pins the hash. An installed match confirms the binding
-  without contacting the swarm. Otherwise the worker checks the trusted inbox
-  and verified cache, then tries magnet, then the optional HTTPS resolver.
+  without contacting the swarm. Otherwise the worker tries the enabled
+  sources in the [configured order](#source-order-and-fallback).
   All candidates must match the topic and pinned hash.
 - Without fresh Atom evidence a configured HTTPS resolver can independently
   supply a new hash for that topic. Without a resolver the inbox can supply
@@ -208,8 +258,8 @@ after changing settings. Install `topic_feed.py` next to `worker.py`.
 | Setting | Meaning |
 | --- | --- |
 | `poll_seconds` | Delay after a full poll, in seconds. One busy staging job can extend the interval. |
-| `request_seconds` | URL request check and client retry interval, default 2 seconds with Atom enabled. |
-| `atom.<id>.request_ttl_seconds` | URL request lifetime, default 300 seconds. Must exceed `request_seconds`. |
+| `request_seconds` | URL request check and client retry interval, default 2 seconds when URL resolution is enabled. |
+| `request_ttl_seconds` | URL request lifetime, default 300 seconds. Set inside `atom.<id>` when magnet is enabled or at the top level for explicit HTTPS resolution without magnet. Must exceed `request_seconds`. |
 | `atom.<id>.timeout_seconds` | Wait for magnet metadata, in seconds. Allow extra time in the URL request lifetime for HTTPS fallback. |
 | `timeout_seconds` | Timeout for individual transfer and verification waits. A fenced recheck can take longer. |
 | `max_backoff_seconds` | Cap for exponential retry delays, default 86400 seconds. |
