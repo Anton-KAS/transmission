@@ -1,0 +1,14 @@
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS node
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+COPY --from=node /usr/local/ /usr/local/
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential ca-certificates cmake debhelper fakeroot git libcurl4-openssl-dev \
+    libevent-dev libminiupnpc-dev libnatpmp-dev libssl-dev libsystemd-dev pkg-config \
+    python3 zlib1g-dev && rm -rf /var/lib/apt/lists/*
+USER ubuntu
+WORKDIR /home/ubuntu
+ENV npm_config_cache=/home/ubuntu/npm-cache
+COPY --chown=ubuntu:ubuntu web/package*.json /home/ubuntu/cache-seed/
+RUN cd cache-seed && npm ci --no-fund --no-audit && rm -rf node_modules && \
+    npm ci --offline --no-fund --no-audit && rm -rf node_modules
+ENV npm_config_offline=true

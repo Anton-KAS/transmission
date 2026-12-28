@@ -1,0 +1,35 @@
+#!/bin/sh
+set -e
+
+set_perms() {
+    if [ -L "$3" ]; then echo "Refusing to change symlink $3" >&2; exit 1; fi
+    if ! dpkg-statoverride --list "$3" >/dev/null; then
+        chown "$1:debian-transmission" "$3"
+        chmod "$2" "$3"
+    fi
+}
+
+if [ "$1" = configure ]; then
+    if ! getent passwd debian-transmission >/dev/null; then
+        adduser --quiet --system --group --no-create-home --disabled-password \
+            --home /var/lib/transmission-daemon debian-transmission
+    fi
+    # Five digits clear the setuid bit left on directories by the PPA.
+    set_perms debian-transmission 00750 /var/lib/transmission-daemon/.config/transmission-daemon
+    set_perms debian-transmission 00775 /var/lib/transmission-daemon/downloads
+    # The daemon rewrites settings with its download umask. Restrict traversal.
+    set_perms root 02770 /etc/transmission-daemon
+    # The daemon replaces settings inside this group-writable directory.
+    # Never chown or chmod a path controlled by the service as root.
+    if [ -L /etc/transmission-daemon/settings.json ]; then
+        echo "Refusing a symlink for settings.json" >&2
+        exit 1
+    fi
+fi
+
+#DEBHELPER#
+
+# --no-start leaves initial startup to us, after the unit has been enabled.
+if [ "$1" = configure ] && [ -z "${2:-}" ] && [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+    deb-systemd-invoke start transmission-daemon.service >/dev/null || true
+fi

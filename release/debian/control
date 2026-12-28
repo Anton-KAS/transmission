@@ -1,0 +1,63 @@
+Source: transmission
+Section: net
+Priority: optional
+Maintainer: Transmission KAS contributors <Anton-KAS@users.noreply.github.com>
+Build-Depends: cmake (>= 3.19), git, pkg-config, python3,
+               debhelper-compat (= 13),
+               libcurl4-openssl-dev | libcurl4-dev | libcurl-dev,
+               libevent-dev,
+               libminiupnpc-dev,
+               libnatpmp-dev,
+               libssl-dev,
+               libsystemd-dev [linux-any],
+               zlib1g-dev,
+Standards-Version: 4.7.2
+Homepage: https://github.com/Anton-KAS/transmission
+
+Package: transmission-common
+Architecture: amd64
+Pre-Depends: ${misc:Pre-Depends}
+Depends: ${misc:Depends}
+Description: lightweight BitTorrent client (common files)
+ Transmission is a set of lightweight BitTorrent clients (in GUI, CLI
+ and daemon form). All its incarnations feature a very simple, intuitive
+ interface on top on an efficient, cross-platform back-end.
+ .
+ This package contains the common files for the different transmission
+ versions.
+
+Package: transmission-cli
+Architecture: amd64
+Pre-Depends: ${misc:Pre-Depends}
+Depends: transmission-common (= ${binary:Version}),
+         ${misc:Depends},
+         ${shlibs:Depends}
+Suggests: transmission-daemon (= ${binary:Version})
+Description: lightweight BitTorrent client (command line programs)
+ Transmission is a set of lightweight BitTorrent clients (in GUI, CLI
+ and daemon form). All its incarnations feature a very simple, intuitive
+ interface on top on an efficient, cross-platform back-end.
+ .
+ This package contains transmission-remote to interface with
+ transmission-daemon, tools to create/edit/inspect torrent files
+ and a deprecated stand-alone command-line client.
+
+Package: transmission-daemon
+Architecture: amd64
+Pre-Depends: ${misc:Pre-Depends}, adduser
+Depends: transmission-common (= ${binary:Version}),
+         ${misc:Depends},
+         ${shlibs:Depends}
+Recommends: transmission-cli
+Suggests: transgui | tremotesf
+Description: lightweight BitTorrent client (daemon)
+ Transmission is a set of lightweight BitTorrent clients (in GUI, CLI
+ and daemon form). All its incarnations feature a very simple, intuitive
+ interface on top on an efficient, cross-platform back-end.
+ .
+ This package contains the transmission-daemon.
+ .
+ For the associated transmission-remote, see the package
+ transmission-cli, or any of the GUI interfaces,
+ transgui or tremotesf, which can be used to control and monitor
+ the daemon either locally or remotely.
