@@ -2,8 +2,8 @@
 
 Tracking issue #6. Draft #9 includes offline preview and an experimental
 opt-in [worker and Web UI](../extras/topic-updates/README.md) for a dedicated
-daemon. The worker monitors trusted local metadata or a configured HTTPS
-resolver. It can publish verified additions and recover interrupted exchanges.
+daemon. The worker supports trusted local metadata, configured Atom feeds,
+native magnet metadata discovery and an optional HTTPS resolver. It can publish verified additions and recover interrupted exchanges.
 See the linked setup guide for the implemented scope and deployment limits.
 The architecture and user experience below describe the longer-term design.
 

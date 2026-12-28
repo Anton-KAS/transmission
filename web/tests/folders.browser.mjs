@@ -111,6 +111,14 @@ async function fixture(t, root = '../build/web-folders', topics = false) {
       case 'torrent_add':
       case 'torrent_set_location':
         state.calls.push({ method, params });
+        if (state.resolveOnce) {
+          state.resolveOnce = false;
+          return reply({
+            retry_seconds: 1,
+            status: 'resolving',
+            timeout_seconds: 30,
+          });
+        }
         if (state.rejectLink && params.filename) {
           return route.fulfill({
             json: { error: { message: 'Link rejected' } },
@@ -517,3 +525,30 @@ test('inspector hides topic subscriptions on older daemons', async (t) => {
     false,
   );
 });
+
+for (const cancel of [true, false]) {
+  test(`topic URL wait ${cancel ? 'cancels without adding' : 'retries with the original options'}`, async (t) => {
+    const { page, open, confirm, state } = await fixture(
+      t,
+      'public_html',
+      true,
+    );
+    await open();
+    await page.getByLabel('Download updates automatically').check();
+    await page.locator('input[type=url]').fill(link);
+    state.resolveOnce = true;
+    await confirm.click();
+    await page.getByText('Waiting for topic metadata…').waitFor();
+    if (cancel) {
+      await page.getByRole('button', { exact: true, name: 'Cancel' }).click();
+    }
+    await page.clock.fastForward(1500);
+    await page
+      .getByText('Waiting for topic metadata…')
+      .waitFor({ state: 'detached' });
+    assert.equal(state.calls.length, cancel ? 1 : 2);
+    if (!cancel) {
+      assert.deepEqual(state.calls[0], state.calls[1]);
+    }
+  });
+}

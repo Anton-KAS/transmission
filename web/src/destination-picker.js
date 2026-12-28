@@ -225,7 +225,7 @@ export class DestinationPicker {
 
   // Read files before the final configuration check. Dispatch the batch in
   // one turn so that every request uses the same explicitly chosen path.
-  async submit(prepare, send, restorePending) {
+  async submit(prepare, send, restorePending, waitForResolution = false) {
     const path = this.value;
     if (this.workarea.inert || path === null) {
       return false;
@@ -243,7 +243,10 @@ export class DestinationPicker {
         }
         const requests = batch.map((item) => send(item, path));
         if (!useDownloadFolders) {
-          return true;
+          if (waitForResolution) {
+            await Promise.all(requests);
+          }
+          return !this.closed;
         }
         // Only a 409 guarantees the daemon did not process this item.
         const responses = await Promise.all(requests);

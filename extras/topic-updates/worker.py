@@ -23,8 +23,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 logger = logging.getLogger(__name__)
 MAX_META = 6 * 1024**2
@@ -47,6 +48,7 @@ OPTIONS = [
 ]
 FIELDS = OPTIONS + [
     "hash_string",
+    "is_private",
     "download_dir",
     "name",
     "status",
@@ -79,9 +81,15 @@ def encoded(path):
 
 
 def fetch_topic(settings, topic):
+    return fetch(
+        settings, settings["url_prefix"] + topic, "application/x-bittorrent", MAX_META
+    )
+
+
+def fetch(settings, url, accept, limit):
     # Only an administrator can choose the origin and route. No automatic
     # redirects, cookies, proxy discovery or fallback to a direct connection.
-    endpoint = urlsplit(settings["url_prefix"])
+    endpoint = urlsplit(url)
     require(
         endpoint.scheme == "https"
         and endpoint.hostname
@@ -111,7 +119,9 @@ def fetch_topic(settings, topic):
         conn = http.client.HTTPSConnection(proxy.hostname, proxy.port, timeout=15)
         conn.set_tunnel(endpoint.hostname, endpoint.port or 443)
     path = (endpoint.path or "/") + ("?" + endpoint.query if endpoint.query else "")
-    headers = {"Accept": "application/x-bittorrent"}
+    headers = {"Accept": accept}
+    if accept == "application/atom+xml":
+        headers["User-Agent"] = settings.get("user_agent", "Transmission")
     if name := settings.get("token_env"):
         require(
             name.startswith("TR_TOPIC_SOURCE_") and os.getenv(name),
@@ -119,11 +129,11 @@ def fetch_topic(settings, topic):
         )
         headers["Authorization"] = "Bearer " + os.environ[name]
     with contextlib.closing(conn):
-        conn.request("GET", path + topic, headers=headers)
+        conn.request("GET", path, headers=headers)
         reply = conn.getresponse()
         require(reply.status == 200, "topic source unavailable")
-        data = reply.read(MAX_META + 1)
-        require(0 < len(data) <= MAX_META, "invalid topic response length")
+        data = reply.read(limit + 1)
+        require(0 < len(data) <= limit, "invalid topic response length")
         return data
 
 
@@ -223,7 +233,7 @@ def supervise(owner, command):
 
 
 @contextlib.contextmanager
-def isolated(settings, owner):
+def isolated(settings, owner, discovery=None):
     # The helper has its own resume store, no scripts and a private RPC password.
     with tempfile.TemporaryDirectory(
         prefix="tr-stage-", dir=Path(owner.name).parent
@@ -244,13 +254,19 @@ def isolated(settings, owner):
             "speed_limit_down_enabled": True,
             "speed_limit_down": settings["limit_kbps"],
         }
+        if discovery:
+            config["pex_enabled"] = discovery.get("pex", False)
+            config["preallocation"] = 0
+            (folder / "topic-metadata.url").write_text(discovery["url"])
+            if original := discovery.get("original"):
+                (folder / "topic-original.torrent").write_bytes(original)
         (folder / "settings.json").write_text(json.dumps(config))
         command = [
             settings["daemon"],
             "-f",
             "-g",
             name,
-            "-O",
+            "-o" if discovery and discovery.get("dht") else "-O",
             "-Y",
             "-M",
             "-r",
@@ -455,14 +471,365 @@ def safe_session(rpc, config):
     )
 
 
+def active_seed(row):
+    return (
+        row["status"] == 6
+        and not row["error"]
+        and row["left_until_done"] == 0
+        and all(row["wanted"])
+        and not any(row["priorities"])
+    )
+
+
 def options(row):
     return {key: row[key] for key in OPTIONS}
+
+
+SOURCE_ERRORS = (
+    Hold,
+    OSError,
+    http.client.HTTPException,
+    ValueError,
+    subprocess.TimeoutExpired,
+)
+
+
+def publish(path, raw):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(raw)
+    os.replace(tmp.name, path)
+
+
+def resolve_magnet(settings, feed, url, digest, trackers, original):
+    # Rebuild a minimal magnet exclusively from the allowlisted parameters.
+    query = urlencode(
+        {"xt": "urn:btih:" + digest, "tr": trackers}, doseq=True, safe=":"
+    )
+    with (
+        tempfile.TemporaryDirectory(prefix="tr-metadata-") as tmp,
+        (Path(tmp) / ".owner").open("a") as owner,
+    ):
+        discovery = dict(feed, url=url, original=original)
+        with isolated(settings, owner, discovery) as rpc:
+            session = rpc("session_get")
+            require(session.get("topic_metadata_only"), "incompatible magnet helper")
+            folder = Path(session["config_dir"])
+            output = folder / "topic-result.torrent"
+            result = rpc("torrent_add", filename="magnet:?" + query, paused=False)
+            require(
+                result["torrent_added"]["hash_string"] == digest,
+                "unexpected magnet hash",
+            )
+            deadline = time.monotonic() + feed["timeout_seconds"]
+            while not output.exists():
+                require(time.monotonic() < deadline, "magnet timeout")
+                time.sleep(0.25)
+            return encoded(output)
+
+
+def retry_schedule(settings, previous, first_delay):
+    attempts = min(previous[0] + 1 if previous else 1, 10)
+    delay = first_delay * 2 ** (attempts - 1)
+    return attempts, min(settings.get("max_backoff_seconds", 86400), delay)
+
+
+class Sources:
+    """One feed index and retry schedule per worker, shared across subscriptions."""
+
+    def __init__(self, monitor):
+        self.monitor = monitor
+        self.db = monitor.db
+        self.config = monitor.config
+        self.settings = monitor.settings
+        self.feeds = self.settings.get("atom", {})
+        self.request_interval = (
+            self.settings.get("request_seconds", 2)
+            if self.feeds
+            else self.settings["poll_seconds"]
+        )
+        require(
+            type(self.request_interval) is int
+            and self.request_interval > 0
+            and type(self.settings.get("max_backoff_seconds", 86400)) is int
+            and self.settings.get("max_backoff_seconds", 86400) > 0,
+            "invalid request interval",
+        )
+        self.base = self.config / "topic-requests"
+        self.prefixes = {}
+        if self.feeds:
+            rules = json.loads((self.config / "topic-providers.json").read_text())
+            self.prefixes = {
+                x["provider_id"]: x["topic_prefix"] for x in rules["providers"]
+            }
+        self.generation = {}
+        for provider, feed in self.feeds.items():
+            require(
+                provider in self.prefixes
+                and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", provider)
+                and type(feed.get("request_ttl_seconds", 300)) is int
+                and feed.get("request_ttl_seconds", 300) > self.request_interval
+                and isinstance(feed["feeds"], list)
+                and all(isinstance(url, str) for url in feed["feeds"])
+                and 0 < len(feed["feeds"]) <= 64
+                and isinstance(feed["trackers"], list)
+                and feed["trackers"]
+                and all(
+                    isinstance(t, str)
+                    and urlsplit(t).scheme in ("https", "http", "udp")
+                    and urlsplit(t).hostname
+                    for t in feed["trackers"]
+                )
+                and all(type(feed.get(k, False)) is bool for k in ("pex", "dht"))
+                and all(
+                    type(feed[k]) is int and feed[k] > 0
+                    for k in ("timeout_seconds", "max_age_seconds")
+                ),
+                "invalid Atom settings",
+            )
+            self.generation[provider] = hashlib.sha256(
+                json.dumps([self.prefixes[provider], feed], sort_keys=True).encode()
+            ).hexdigest()
+            (self.base / provider).mkdir(parents=True, exist_ok=True)
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS observation (generation TEXT,topic TEXT,stamp INTEGER,digest TEXT,trackers TEXT,seen REAL,PRIMARY KEY(generation,topic,stamp,digest))"
+        )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS cooldown (source TEXT PRIMARY KEY, attempts INTEGER, due REAL)"
+        )
+
+    def attempt(self, key, fn):
+        old = self.db.execute(
+            "SELECT attempts,due FROM cooldown WHERE source=?", (key,)
+        ).fetchone()
+        if old and old[1] > time.time():
+            return None
+        try:
+            result = fn()
+        except SOURCE_ERRORS as error:
+            count, delay = retry_schedule(
+                self.settings, old, self.settings["poll_seconds"]
+            )
+            self.db.execute(
+                "INSERT OR REPLACE INTO cooldown VALUES (?,?,?)",
+                (key, count, time.time() + delay),
+            )
+            logger.warning(
+                "%s unavailable (%s), retry in %ds",
+                key.split(":")[0],
+                str(error) if isinstance(error, Hold) else type(error).__name__,
+                delay,
+            )
+            return None
+        self.db.execute("DELETE FROM cooldown WHERE source=?", (key,))
+        return result
+
+    def parse(self, provider, url):
+        feed = self.feeds[provider]
+        raw = fetch(feed, url, "application/atom+xml", 2 * 1024**2)
+        parsed = subprocess.run(
+            [sys.executable, "-I", str(Path(__file__).with_name("topic_feed.py"))],
+            check=False,
+            input=raw,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            env={},
+        )
+        require(parsed.returncode == 0, "invalid Atom feed")
+        updated, records = json.loads(parsed.stdout)
+        now = time.time()
+        require(
+            now - feed["max_age_seconds"] <= updated <= now + 300, "stale Atom feed"
+        )
+        entries = []
+        prefix = self.prefixes[provider]
+        for page, stamp, digest, trackers in records:
+            topic = page.removeprefix(prefix)
+            if not page.startswith(prefix) or not re.fullmatch(
+                r"[1-9][0-9]{0,18}", topic
+            ):
+                continue
+            require(
+                stamp <= updated + 300 and re.fullmatch("[0-9a-f]{40}", digest),
+                "invalid Atom entry",
+            )
+            allowed = [t for t in feed["trackers"] if t in trackers]
+            entries.append(
+                (
+                    self.generation[provider],
+                    topic,
+                    stamp,
+                    digest,
+                    json.dumps(allowed),
+                    min(updated, now),
+                )
+            )
+        return entries
+
+    def refresh(self):
+        for provider, feed in self.feeds.items():
+            entries = []
+            for url in dict.fromkeys(feed["feeds"]):
+                key = "feed:" + self.generation[provider] + ":" + url
+                entries.extend(
+                    self.attempt(key, partial(self.parse, provider, url)) or []
+                )
+            for _, topic, stamp, digest, _, _ in entries:
+                ready = self.base / provider / (topic + ".ready")
+                if (
+                    ready.exists()
+                    and not self.db.execute(
+                        "SELECT 1 FROM observation WHERE generation=? AND topic=? AND stamp=? AND digest=?",
+                        (self.generation[provider], topic, stamp, digest),
+                    ).fetchone()
+                ):
+                    ready.unlink(missing_ok=True)
+            self.db.execute("BEGIN")
+            try:
+                self.db.execute(
+                    "DELETE FROM observation WHERE generation=? AND seen<=?",
+                    (self.generation[provider], time.time() - feed["max_age_seconds"]),
+                )
+                self.db.executemany(
+                    "INSERT OR REPLACE INTO observation VALUES (?,?,?,?,?,?)", entries
+                )
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+
+    def observation(self, provider, topic):
+        age = self.feeds[provider]["max_age_seconds"]
+        rows = self.db.execute(
+            "SELECT stamp,digest,trackers,seen FROM observation WHERE generation=? AND topic=? AND seen>? ORDER BY stamp DESC LIMIT 2",
+            (self.generation[provider], topic, time.time() - age),
+        ).fetchall()
+        if not rows:
+            return None
+        stamp, digest, trackers, seen = rows[0]
+        expires = seen + age
+        require(len(rows) == 1 or rows[1][0] != stamp, "conflicting Atom hashes")
+        return digest, json.loads(trackers), expires
+
+    def verify(self, provider, topic, meta, expected=None):
+        hint = self.monitor.rpc("torrent_topic_preview", metainfo=meta)
+        require(
+            hint.get("provider_id") == provider and hint.get("topic_id") == topic,
+            "incorrect source binding",
+        )
+        require(
+            not expected or hint.get("hash_string") == expected,
+            "unexpected source hash",
+        )
+        return hint["hash_string"]
+
+    def resolve(self, provider, topic, row=None, label=None):
+        local = self.config / "topic-inbox" / provider / (topic + ".torrent")
+        feed = self.feeds.get(provider)
+        remote = self.settings.get("sources", {}).get(provider)
+        observation = self.observation(provider, topic) if feed else None
+        expected, trackers, expires = observation or (None, [], float("inf"))
+        current = row["hash_string"] if row else None
+        generation = self.generation.get(provider, provider)
+        if current and expected == current:
+            self.monitor.bind(label, current)
+            return None
+        local_meta = encoded(local) if local.exists() else None
+        if local_meta:
+            digest = self.verify(provider, topic, local_meta)
+            if digest == current:
+                self.monitor.bind(label, current)
+            if digest == expected or (not expected and not remote):
+                return local, local_meta, expires
+        cache = (
+            self.config
+            / "topic-cache"
+            / self.monitor.generation
+            / provider
+            / topic
+            / ((current or "new") + ".torrent")
+        )
+        if expected and cache.exists():
+            cached = encoded(cache)
+            if self.verify(provider, topic, cached) == expected:
+                return cache, cached, expires
+
+        def checked(meta):
+            self.verify(provider, topic, meta, expected)
+            return meta
+
+        def magnet():
+            original = None
+            if row:
+                installed = encoded(Path(row["torrent_file"]))
+                self.verify(provider, topic, installed, current)
+                original = base64.b64decode(installed)
+            return checked(
+                resolve_magnet(
+                    self.settings,
+                    feed,
+                    self.prefixes[provider] + topic,
+                    expected,
+                    trackers,
+                    original,
+                )
+            )
+
+        meta = None
+        if trackers and (
+            not row
+            or (
+                not row["is_private"]
+                and active_seed(row)
+                and self.monitor.bound(label, current)
+            )
+        ):
+            meta = self.attempt(f"magnet:{generation}:{topic}:{expected}", magnet)
+        if not meta and remote:
+            meta = self.attempt(
+                f"https:{self.monitor.generation}:{provider}:{topic}:{expected}",
+                lambda: checked(
+                    base64.b64encode(fetch_topic(remote, topic)).decode("ascii")
+                ),
+            )
+        require(meta, "no matching metadata available")
+        publish(cache, base64.b64decode(meta))
+        return cache, meta, expires
+
+    def requests(self):
+        for provider, feed in self.feeds.items():
+            for path in (self.base / provider).glob("*.request"):
+                topic = path.stem
+                if not re.fullmatch(r"[1-9][0-9]{0,18}", topic):
+                    continue
+                try:
+                    if time.time() - path.stat().st_mtime > feed.get(
+                        "request_ttl_seconds", 300
+                    ):
+                        path.unlink()
+                        continue
+                    _, meta, expires = self.resolve(provider, topic)
+                    deadline = int(
+                        min(
+                            expires,
+                            path.stat().st_mtime + feed.get("request_ttl_seconds", 300),
+                        )
+                    )
+                    require(deadline > time.time(), "expired URL resolution")
+                    header = f"{self.monitor.generation}\n{deadline}\n".encode()
+                    publish(path.with_suffix(".ready"), header + base64.b64decode(meta))
+                    path.unlink()
+                except SOURCE_ERRORS:
+                    logger.debug("URL request held for %s/%s", provider, topic)
 
 
 class Monitor:
     def __init__(self, config):
         self.config = config.resolve(strict=True)
-        self.settings = json.loads((config / "topic-worker.json").read_text())
+        raw_settings = (config / "topic-worker.json").read_bytes()
+        self.generation = hashlib.sha1(raw_settings).hexdigest()
+        self.settings = json.loads(raw_settings)
         self.root = Path(self.settings["download_dir"]).resolve(strict=True)
         require(
             not self.root.is_relative_to(self.config)
@@ -507,6 +874,8 @@ class Monitor:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS held (path TEXT PRIMARY KEY, directory_id TEXT)"
         )
+
+        self.sources = Sources(self)
 
     def backup_count(self):
         # Unpublished staging left for manual inspection is not a backup.
@@ -750,9 +1119,7 @@ class Monitor:
             self.guard(previous, old)
             self.detach(old)
         self.resume(new)
-        self.db.execute(
-            "INSERT OR REPLACE INTO binding VALUES (?,?)", (job["label"], new)
-        )
+        self.bind(job["label"], new)
         self.db.execute("DELETE FROM retry WHERE label=?", (job["label"],))
         if (backup := job.get("backup")) and backup["retention_seconds"] > 0:
             self.db.execute(
@@ -771,11 +1138,7 @@ class Monitor:
         row = self.rpc.get(digest)
         self.guard(row, digest)
         require(
-            row["status"] == 6
-            and not row["error"]
-            and row["left_until_done"] == 0
-            and all(row["wanted"])
-            and not any(row["priorities"])
+            active_seed(row)
             and options(row) == options(old)
             and paths(row) == paths(old)
             and row["tracker_list"] == old["tracker_list"],
@@ -795,35 +1158,11 @@ class Monitor:
                 "shared destination or duplicate candidate",
             )
 
-    def update(self, row, label):
+    def bind(self, label, digest):
+        self.db.execute("INSERT OR REPLACE INTO binding VALUES (?,?)", (label, digest))
+
+    def bound(self, label, digest):
         _, provider, topic, initial = label.split("/")
-        source = self.config / "topic-inbox" / provider / (topic + ".torrent")
-        remote = self.settings.get("sources", {}).get(provider)
-        if remote is not None:
-            raw = fetch_topic(remote, topic)
-            meta = base64.b64encode(raw).decode("ascii")
-        else:
-            meta = encoded(source)
-        hint = self.rpc("torrent_topic_preview", metainfo=meta)
-        require(
-            hint.get("provider_id") == provider and hint.get("topic_id") == topic,
-            "incorrect source binding",
-        )
-        digest = row["hash_string"]
-        plan = self.rpc("torrent_update_preview", hash_string=digest, metainfo=meta)
-        if remote is not None and plan["status"] in ("unchanged", "additional_files"):
-            source.parent.mkdir(parents=True, exist_ok=True)
-            if not source.exists() or encoded(source) != meta:
-                with tempfile.NamedTemporaryFile(
-                    dir=source.parent, delete=False
-                ) as tmp:
-                    tmp.write(raw)
-                os.replace(tmp.name, source)
-        if plan["status"] == "unchanged":
-            self.db.execute(
-                "INSERT OR REPLACE INTO binding VALUES (?,?)", (label, digest)
-            )
-            return
         bound = self.db.execute(
             "SELECT digest FROM binding WHERE label=?", (label,)
         ).fetchone()
@@ -834,10 +1173,27 @@ class Monitor:
                 "SELECT digest FROM binding WHERE label GLOB ? AND digest=?",
                 (f"topic/{provider}/{topic}/*", digest),
             ).fetchone()
+        return (bound or (initial,)) == (digest,)
+
+    def require_binding(self, label, digest):
         require(
-            (bound or (initial,)) == (digest,),
+            self.bound(label, digest),
             "waiting for a trusted observation of the installed hash",
         )
+
+    def update(self, row, label):
+        _, provider, topic, _ = label.split("/")
+        digest = row["hash_string"]
+        result = self.sources.resolve(provider, topic, row, label)
+        if result is None:
+            return
+        source, meta, expires = result
+        require(time.time() < expires, "expired source")
+        plan = self.rpc("torrent_update_preview", hash_string=digest, metainfo=meta)
+        if plan["status"] == "unchanged":
+            self.bind(label, digest)
+            return
+        self.require_binding(label, digest)
         require(
             plan["status"] == "additional_files"
             and plan["estimated_download_bytes"] <= self.settings["max_download_bytes"],
@@ -878,14 +1234,16 @@ class Monitor:
                 "layout": {str(k): v for k, v in paths(row).items()},
                 "snapshot": {str(k): v for k, v in snapshot.items()},
             }
-        attempts = min(previous[0] + 1 if previous else 1, 10)
+        attempts, delay = retry_schedule(
+            self.settings, previous, self.settings["poll_seconds"] * 2
+        )
         self.db.execute(
             "INSERT OR REPLACE INTO retry VALUES (?,?,?,?)",
             (
                 label,
                 new,
                 attempts,
-                time.time() + self.settings["poll_seconds"] * 2**attempts,
+                time.time() + delay,
             ),
         )
         self.checkpoint("staging", job)
@@ -923,6 +1281,7 @@ class Monitor:
                 and encoded(source) == meta,
                 "staging or source changed during stop",
             )
+            require(time.time() < expires, "source expired during staging")
             exchange(visible, private)
             job["metadata_digest"] = hashlib.sha256(meta.encode()).hexdigest()
             self.checkpoint("adding", job)
@@ -992,6 +1351,8 @@ class Monitor:
         safe_session(self.rpc, self.config)
         self.recover()
         self.expire_backups()
+        self.sources.refresh()
+        self.sources.requests()
         for row in self.rpc("torrent_get", fields=["labels", "hash_string"])[
             "torrents"
         ]:
@@ -1009,7 +1370,7 @@ class Monitor:
                 current = self.rpc.get(row["hash_string"])
                 if current and current["labels"] == row["labels"]:
                     self.update(current, labels[0])
-            except (Hold, OSError, http.client.HTTPException) as error:
+            except SOURCE_ERRORS as error:
                 logger.warning(
                     "%s held (%s)",
                     labels[0],
@@ -1030,7 +1391,7 @@ def main():
         while True:
             try:
                 monitor.poll()
-            except (Hold, OSError, http.client.HTTPException) as error:
+            except SOURCE_ERRORS as error:
                 if args.once:
                     raise
                 logger.warning(
@@ -1039,7 +1400,23 @@ def main():
                 )
             if args.once:
                 return
-            time.sleep(monitor.settings["poll_seconds"])
+            deadline = time.monotonic() + monitor.settings["poll_seconds"]
+            while time.monotonic() < deadline:
+                time.sleep(
+                    min(
+                        monitor.sources.request_interval,
+                        max(0, deadline - time.monotonic()),
+                    )
+                )
+                if (
+                    monitor.sources.feeds
+                    and not monitor.lock.exists()
+                    and not monitor.db.execute("SELECT 1 FROM journal").fetchone()
+                ):
+                    try:
+                        monitor.sources.requests()
+                    except SOURCE_ERRORS:
+                        logger.warning("URL resolution deferred")
 
 
 if __name__ == "__main__":

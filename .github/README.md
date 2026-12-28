@@ -36,6 +36,8 @@ Select one existing torrent and open **Inspector → Info**. Check **Download up
 | ![Add Torrents before topic subscriptions in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/784af4b32a8346163f198f42d260add5e162f30e/pr-9/before-light.png) | ![Add Torrents with Download updates automatically unchecked in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/784af4b32a8346163f198f42d260add5e162f30e/pr-9/after-light.png) |
 | ![Inspector before in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/a7bc1de5b82f91c700e64a6b69b5d67b21c82a78/pr-9/inspector-before-light.png) | ![Inspector after in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/a7bc1de5b82f91c700e64a6b69b5d67b21c82a78/pr-9/inspector-after-light.png) |
 
+With optional Atom feeds the worker can find a topic automatically and fetch verified metadata through Transmission’s magnet support. It tries matching local metadata first and can fall back to a configured HTTPS resolver. No tracker or database dump is bundled.
+
 The worker updates complete, actively seeding v1 directory torrents when existing paths and contents stay unchanged. Transmission downloads missing pieces into a private copy. The worker verifies the result before switching directories and keeps the previous version for recovery.
 
 [Setup, trusted sources and recovery](../extras/topic-updates/README.md) · [Light and dark screenshots](https://github.com/Anton-KAS/transmission/pull/9)

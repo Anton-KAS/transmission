@@ -1714,6 +1714,7 @@ void blocklistUpdate(tr_session* session, tr_variant::Map const& /*args_in*/, st
 
     auto const& rules = session->topic_rules();
     auto hints = std::vector<std::string>{};
+    auto parsed = tr_torrent_metainfo{};
     if (rules.enabled())
     {
         if (url)
@@ -1723,7 +1724,7 @@ void blocklistUpdate(tr_session* session, tr_variant::Map const& /*args_in*/, st
         else
         {
             auto const bytes = tr_base64_decode(*encoded);
-            if (tr_base64_encode(bytes) != *encoded || !tr_torrent_metainfo{}.parse_update_layout(bytes, &hints))
+            if (tr_base64_encode(bytes) != *encoded || !parsed.parse_update_layout(bytes, &hints))
             {
                 return { Error::CORRUPT_TORRENT, {} };
             }
@@ -1734,6 +1735,10 @@ void blocklistUpdate(tr_session* session, tr_variant::Map const& /*args_in*/, st
     args_out.try_emplace(TR_KEY_status, match.status);
     if (!match.provider.empty())
     {
+        if (encoded)
+        {
+            args_out.try_emplace(TR_KEY_hash_string, std::string{ parsed.info_hash_string().sv() });
+        }
         args_out.try_emplace(TR_KEY_provider_id, std::move(match.provider));
         args_out.try_emplace(TR_KEY_topic_id, std::move(match.topic));
     }
@@ -1990,8 +1995,71 @@ bool add_topic(
     {
         return fail("No unique configured topic found"sv);
     }
+    auto const config = libtransmission::read_topic_file(
+        tr_pathbuf{ session->configDir(), "/topic-worker.json"sv }.sv(),
+        65536U);
+    auto const parsed = tr_variant_serde::json().parse(config);
+    auto const* root = parsed ? parsed->get_if<tr_variant::Map>() : nullptr;
     auto const path = tr_pathbuf{ session->configDir(), "/topic-inbox/"sv, match.provider, '/', match.topic, ".torrent"sv };
     auto bytes = libtransmission::read_topic_file(path.sv(), 6U * 1024U * 1024U);
+    auto const valid_destination = [&](tr_torrent const* existing)
+    {
+        auto const managed = root ? root->value_if<std::string_view>(TR_KEY_download_dir).value_or(""sv) : ""sv;
+        auto destination = ctor.download_dir(TR_FORCE);
+        if (existing != nullptr)
+        {
+            destination = existing->download_dir().sv();
+        }
+        else if (destination.empty())
+        {
+            destination = session->downloadDir();
+        }
+        return !managed.empty() && tr_sys_path_is_same(tr_pathbuf{ managed }, tr_pathbuf{ destination });
+    };
+    auto const* feeds = root ? root->find_if<tr_variant::Map>(tr_quark_new("atom"sv)) : nullptr;
+    if (subscribe && !from_file && feeds && feeds->contains(tr_quark_new(match.provider)))
+    {
+        if (!valid_destination(nullptr))
+        {
+            return fail("Select the managed download directory for topic updates"sv);
+        }
+        // The worker never adds a torrent on its own. The original client
+        // retries after resolution, with the original destination and options.
+        auto const prefix = tr_pathbuf{ session->configDir(), "/topic-requests/"sv, match.provider, '/', match.topic };
+        auto const ready = libtransmission::read_topic_file(
+            tr_pathbuf{ prefix.sv(), ".ready"sv }.sv(),
+            6U * 1024U * 1024U + 128U);
+        auto payload = std::string_view{ ready };
+        auto const generation = tr_strv_sep(&payload, '\n');
+        auto const expires = tr_strv_sep(&payload, '\n');
+        if (generation == tr_sha1_to_string(tr_sha1::digest(config)).sv() &&
+            tr_num_parse<int64_t>(expires).value_or(0) > tr_time())
+        {
+            bytes = payload;
+        }
+        else
+        {
+            auto const request = tr_pathbuf{ prefix.sv(), ".request"sv };
+            if (!tr_sys_path_exists(request) && !tr_file_save(request.sv(), filename))
+            {
+                return fail("Start the configured topic worker to resolve this URL"sv);
+            }
+            auto const* feed = feeds->find_if<tr_variant::Map>(tr_quark_new(match.provider));
+            if (!feed)
+            {
+                return fail("Invalid topic feed configuration"sv);
+            }
+            data->args_out.try_emplace(TR_KEY_status, "resolving"sv);
+            data->args_out.try_emplace(
+                tr_quark_new("timeout_seconds"sv),
+                feed->value_if<int64_t>(tr_quark_new("request_ttl_seconds"sv)).value_or(300));
+            data->args_out.try_emplace(
+                tr_quark_new("retry_seconds"sv),
+                root->value_if<int64_t>(tr_quark_new("request_seconds"sv)).value_or(2));
+            tr_rpc_idle_done(data, Error::SUCCESS, {});
+            return true;
+        }
+    }
     // A user-supplied file can start immediately. Its hint alone cannot
     // authorize replacement until a trusted source confirms that exact hash.
     auto pending = bytes.empty() && !upload.empty();
@@ -2030,27 +2098,12 @@ bool add_topic(
     }
     if (subscribe)
     {
-        auto const config = libtransmission::read_topic_file(
-            tr_pathbuf{ session->configDir(), "/topic-worker.json"sv }.sv(),
-            65536U);
-        auto const parsed = tr_variant_serde::json().parse(config);
-        auto const* root = parsed ? parsed->get_if<tr_variant::Map>() : nullptr;
-        auto const managed = root ? root->value_if<std::string_view>(TR_KEY_download_dir).value_or(""sv) : ""sv;
         auto* const existing = session->torrents().get(candidate.info_hash());
         if (installed != nullptr && existing != installed)
         {
             return fail("Stored metadata does not match the selected torrent"sv);
         }
-        auto destination = ctor.download_dir(TR_FORCE);
-        if (existing != nullptr)
-        {
-            destination = existing->download_dir().sv();
-        }
-        else if (destination.empty())
-        {
-            destination = session->downloadDir();
-        }
-        if (managed.empty() || !tr_sys_path_is_same(tr_pathbuf{ managed }, tr_pathbuf{ destination }))
+        if (!valid_destination(existing))
         {
             return fail("Select the managed download directory for topic updates"sv);
         }
@@ -3009,6 +3062,11 @@ using SessionAccessors = std::pair<SessionGetter, SessionSetter>;
     map.try_emplace(
         TR_KEY_topic_updates,
         [](tr_session const& src) -> tr_variant { return topic_updates_enabled(src); },
+        nullptr);
+    map.try_emplace(
+        TR_KEY_topic_metadata_only,
+        [](tr_session const& src) -> tr_variant
+        { return tr_sys_path_exists(tr_pathbuf{ src.configDir(), "/topic-metadata.url"sv }); },
         nullptr);
     map.try_emplace(TR_KEY_units, [](tr_session const& /*src*/) -> tr_variant { return values_get_units(); }, nullptr);
 

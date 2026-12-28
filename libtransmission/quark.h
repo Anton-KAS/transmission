@@ -649,6 +649,7 @@ enum // NOLINT(performance-enum-size)
     TR_KEY_time_checked,
     TR_KEY_topic_commit,
     TR_KEY_topic_id,
+    TR_KEY_topic_metadata_only,
     TR_KEY_topic_prefix,
     TR_KEY_topic_updates,
     TR_KEY_topic_url,

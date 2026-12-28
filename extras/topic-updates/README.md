@@ -59,8 +59,8 @@ through RPC.
 
 A trusted publisher can atomically replace
 `$CONFIG_DIR/topic-inbox/<provider_id>/<topic_id>.torrent`. Match the URL
-inside the metadata to a configured rule. A topic URL requires an existing
-inbox entry. A local file with a unique hint can start without one. In that
+inside the metadata to a configured rule. Without Atom, a topic URL requires
+an existing inbox entry. A local file with a unique hint can start without one. In that
 case the worker must observe its exact hash from a trusted source before
 accepting a newer version. A missing historical hash leaves it pending.
 There is no dependency on a database dump.
@@ -85,10 +85,68 @@ scraping or provider API is assumed.
 The proxy must support CONNECT. Set `proxy` to JSON null only for an explicitly
 direct route. Omit `token_env` for public endpoints. Other endpoints receive
 the named bearer token over TLS. Redirects and proxy fallback are disabled.
-An unavailable endpoint holds the update. A successful response for an
-installed subscription can populate the local inbox. Only use publishers
+An unavailable endpoint holds the update. Only use publishers
 authorized to select the payload. Matching a metadata comment alone gives
 no assurance of provenance. The source proxy covers metadata only.
+
+### Optional Atom discovery
+
+For a public provider, merge these keys into `topic-worker.json`. Use the
+same provider ID as in `topic-providers.json`. Restart the worker and daemon
+after changing settings. Install `topic_feed.py` next to `worker.py`.
+
+```json
+{
+  "request_seconds": 2,
+  "max_backoff_seconds": 86400,
+  "atom": {
+    "alpha": {
+      "feeds": ["https://feed.example/section.atom"],
+      "proxy": "http://proxy.example:3128",
+      "trackers": ["https://tracker.example/announce"],
+      "timeout_seconds": 45,
+      "max_age_seconds": 172800,
+      "request_ttl_seconds": 300,
+      "dht": false,
+      "pex": false
+    }
+  }
+}
+```
+
+- Configure 1–64 trusted HTTPS feeds per provider. The worker polls them
+  every `poll_seconds` and shares one SQLite index across subscriptions.
+  Only covered topics can be discovered. No section selection is required
+  when the topic is in the index. The HTTPS route, optional `token_env`
+  and optional `user_agent` are per provider. Feed requests accept at most
+  2 MiB. The UTF-8 XML decoder runs in a separate Python process with a
+  timeout and no inherited environment. It rejects DTDs. It has no OS sandbox.
+- Each Atom entry needs a unique alternate topic URL matching a configured
+  prefix and a magnet enclosure with one 40-digit hexadecimal BTIH. Use
+  timezone-aware Atom `updated` values. Entry dates order revisions. The
+  feed timestamp and local observation time limit freshness to
+  `max_age_seconds`. Conflicting hashes at the latest timestamp hold the topic.
+- A fresh observation pins the hash. An installed match confirms the binding
+  without contacting the swarm. Otherwise the worker checks the trusted inbox
+  and verified cache, then tries magnet, then the optional HTTPS resolver.
+  All candidates must match the topic and pinned hash. Without fresh evidence,
+  the configured HTTPS resolver takes precedence over an old inbox. Without
+  a resolver the inbox can supply the candidate. Network results never
+  overwrite the administrator's inbox.
+- Magnet discovery uses only the exact intersection of enclosure trackers
+  and `trackers`. All other magnet parameters are discarded. Configure public
+  trackers only. The worker uses the same supervised Transmission binary for
+  metadata and staging. Its metadata-only mode checks BEP 9 data and stops
+  before payload transfer. Existing private torrents skip magnet. New hashes
+  can disclose swarm interest before the private flag is known. Enable this
+  only for trusted public feeds. DHT and PEX default to off. Enforce the VPN
+  route for tracker and peer traffic separately from the HTTPS proxy.
+- URL subscriptions wait for the worker. The Web UI retries every
+  `request_seconds` until `request_ttl_seconds` expires. Only the client can
+  finish the add. Closing the dialog stops retries, though metadata discovery
+  may finish. A long staging operation can delay requests. Failed sources
+  back off exponentially up to `max_backoff_seconds`. Keep the index, cache
+  and request directory private. Monitor disk usage as subscriptions grow.
 
 ## Publication and recovery
 

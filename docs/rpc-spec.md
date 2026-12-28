@@ -612,7 +612,8 @@ the result object is
 {"status":"matched","provider_id":"alpha","topic_id":"42"}
 ```
 
-Only `matched` returns the two IDs. Other results contain just `status`.
+Only `matched` returns the two IDs. A matched file also returns its v1
+`hash_string`. Other results contain just `status`.
 
 | Status | Meaning |
 |:--|:--|
@@ -634,8 +635,13 @@ When `session_get.topic_updates` is true the daemon recognizes the worker
 configuration and provider rules. This flag does not check worker liveness.
 Use `torrent_topic_add` with the ordinary `torrent_add` parameters and exactly
 one topic URL in `filename` or a base64 torrent in `metainfo`. Select the
-worker's managed directory. A topic URL must already have a trusted inbox
-entry. Without an entry a file starts with a pending binding. See the
+worker's managed directory. Without Atom, a URL needs a trusted inbox
+entry. With Atom, a URL can return `status: "resolving"`, `retry_seconds`
+and `timeout_seconds`. Retry the same request at that interval until success
+or timeout. The worker can only prepare metadata. No torrent is added until
+a client retries successfully. The worker checks `session_get.topic_metadata_only`
+on its isolated helper before submitting a magnet.
+Without an inbox entry a file starts with a pending binding. See the
 [worker contract](../extras/topic-updates/README.md) for source requirements.
 
 On success a new torrent returns `torrent_added` and an existing torrent

@@ -2,6 +2,12 @@
 
 Proposed for #6. Draft #9 includes read-only previews and an [experimental local worker](../extras/topic-updates/README.md) for an exclusively managed session. This review compares code and published behavior. The recovery experiments used an isolated prototype.
 
+The worker now indexes configured Atom feeds and reuses Transmission’s
+magnet exchange, metadata validation and supervised staging process.
+A fresh feed selects the expected hash. Local metadata, magnet and HTTPS
+supply candidates in that order. The separate XML process is a first step
+toward the sandboxing described below.
+
 ## Native download and verification
 
 The preview uses Transmission’s file-to-piece map to estimate the bytes in

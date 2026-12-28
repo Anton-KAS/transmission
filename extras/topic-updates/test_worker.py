@@ -255,6 +255,159 @@ class TestWorker(unittest.TestCase):
             "torrent_topic_set", hash_string=self.old, topic_updates=enabled
         )
 
+    def enable_feed(self):
+        self.tracker = "https://tracker.example/announce"
+        self.settings["atom"] = {
+            "alpha": {
+                "feeds": ["https://feed.example/index"],
+                "trackers": [self.tracker],
+                "proxy": None,
+                "max_age_seconds": 3600,
+                "timeout_seconds": 5,
+            }
+        }
+        self.settings["sources"] = {
+            "alpha": {"url_prefix": "https://source.example/", "proxy": None}
+        }
+        self.monitor.close()
+        (self.config / "topic-worker.json").write_text(json.dumps(self.settings))
+        self.monitor = worker.Monitor(self.config)
+        self.rpc = self.monitor.rpc
+        self.sources = self.monitor.sources
+        self.raw = self.inbox.read_bytes()
+        self.meta = worker.encoded(self.inbox)
+        self.digest = self.rpc("torrent_topic_preview", metainfo=self.meta)[
+            "hash_string"
+        ]
+
+    def index(self, *hashes, age=0):
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
+        entries = "".join(
+            f'<entry><updated>{stamp}</updated><link href="{URL}"/>'
+            f'<link rel="enclosure" href="magnet:?xt=urn:btih:{digest.upper()}'
+            f'&amp;tr={self.tracker}&amp;tr=http://bad.example/&amp;ws=https://bad.example/"/></entry>'
+            for digest in hashes
+        )
+        feed = f'<feed xmlns="http://www.w3.org/2005/Atom"><updated>{now}</updated>{entries}</feed>'
+        with patch.object(worker, "fetch", return_value=feed.encode()):
+            self.sources.refresh()
+
+    def test_atom_url_wait_and_cache(self):
+        self.enable_feed()
+        self.index(self.digest)
+        self.inbox.unlink()
+
+        def add(dest):
+            return self.rpc(
+                "torrent_topic_add", filename=URL, download_dir=str(dest), paused=True
+            )
+
+        with self.assertRaises(worker.Hold):
+            add(self.config)
+        folder = self.sources.base / "alpha"
+        self.assertFalse(list(folder.iterdir()))
+        self.assertEqual(add(self.dest)["status"], "resolving")
+        with (
+            patch.object(worker, "resolve_magnet", return_value=self.meta) as magnet,
+            patch.object(worker, "fetch_topic") as remote,
+        ):
+            self.sources.requests()
+            self.assertEqual(
+                magnet.call_args.args[2:], (URL, self.digest, [self.tracker], None)
+            )
+            self.sources.resolve("alpha", "42")
+            magnet.assert_called_once()
+            remote.assert_not_called()
+        self.assertFalse(self.rpc("torrent_get", fields=["id"])["torrents"])
+        self.assertEqual(add(self.dest)["torrent_added"]["hash_string"], self.digest)
+
+    def test_atom_inbox_and_conflict(self):
+        self.enable_feed()
+        self.index(self.digest)
+        with (
+            patch.object(worker, "resolve_magnet") as magnet,
+            patch.object(worker, "fetch_topic") as remote,
+        ):
+            self.assertEqual(self.sources.resolve("alpha", "42")[0], self.inbox)
+            self.index(self.digest, "e" * 40)
+            with self.assertRaisesRegex(worker.Hold, "conflicting"):
+                self.sources.resolve("alpha", "42")
+            self.monitor.db.execute(
+                "UPDATE observation SET seen=0 WHERE digest=?", ("e" * 40,)
+            )
+            self.assertEqual(self.sources.observation("alpha", "42")[0], self.digest)
+            magnet.assert_not_called()
+            remote.assert_not_called()
+
+    def test_atom_timeout_then_https(self):
+        self.enable_feed()
+        self.index(self.digest)
+        self.inbox.unlink()
+        with (
+            patch.object(worker, "resolve_magnet", side_effect=worker.Hold("timeout")),
+            patch.object(worker, "fetch_topic", return_value=self.raw),
+        ):
+            self.assertEqual(self.sources.resolve("alpha", "42")[1], self.meta)
+
+    def test_atom_mismatch_and_cooldown(self):
+        self.enable_feed()
+        self.index("e" * 40)
+        self.inbox.unlink()
+        with (
+            patch.object(worker, "resolve_magnet", return_value=self.meta) as magnet,
+            patch.object(worker, "fetch_topic", return_value=self.raw) as remote,
+        ):
+            for topic in ["42", "42", "43"]:
+                with self.assertRaises(worker.Hold):
+                    self.sources.resolve("alpha", topic)
+            magnet.assert_called_once()
+            self.assertEqual(remote.call_count, 2)
+
+    def test_atom_expired_falls_back_to_https(self):
+        self.enable_feed()
+        self.index("e" * 40, age=7200)
+        self.assertIsNotNone(self.sources.observation("alpha", "42"))
+        self.monitor.db.execute("UPDATE observation SET seen=0")
+        with (
+            patch.object(worker, "resolve_magnet") as magnet,
+            patch.object(worker, "fetch_topic", return_value=self.raw) as remote,
+        ):
+            self.assertEqual(self.sources.resolve("alpha", "42")[1], self.meta)
+            remote.assert_called_once()
+            magnet.assert_not_called()
+
+    def test_atom_private_update_uses_https(self):
+        self.subscribe()
+        old = self.inbox.read_bytes()
+        self.publish(NEW)
+        self.enable_feed()
+        self.index(self.digest)
+        self.inbox.write_bytes(old)
+        with (
+            patch.object(worker, "resolve_magnet") as magnet,
+            patch.object(worker, "fetch_topic", return_value=self.raw) as remote,
+        ):
+            self.monitor.update(
+                self.rpc.get(self.old), self.rpc.get(self.old)["labels"][0]
+            )
+            self.assert_version(NEW)
+            self.assertEqual(self.inbox.read_bytes(), old)
+            remote.assert_called_once()
+            magnet.assert_not_called()
+
+    def test_atom_rejects_doctype(self):
+        self.enable_feed()
+        with (
+            patch.object(
+                worker,
+                "fetch",
+                return_value=b'<!DOCTYPE feed><feed xmlns="http://www.w3.org/2005/Atom"><updated>2025-01-01T00:00:00Z</updated></feed>',
+            ),
+            self.assertRaisesRegex(worker.Hold, "invalid Atom feed"),
+        ):
+            self.sources.parse("alpha", "https://feed.example/index")
+
     def test_inspector_save_failure(self):
         before = self.add_existing()
         resume = next(

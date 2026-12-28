@@ -117,27 +117,57 @@ export class OpenDialog extends EventTarget {
       }
       return items;
     };
-    const send = ({ name, params }, destination) => {
-      return remote.addTorrent(
-        {
-          ...params,
-          download_dir: destination,
-          paused,
-          subscribe,
-        },
-        (response) => {
-          const message = getErrorMessage(response);
-          if (message !== null) {
-            const heading = `Error adding "${name}"`;
-            if (useDownloadFolders) {
-              // Replacing the picker now would cancel other items awaiting a retry.
-              failures.push(`${heading}: ${message}`);
-            } else {
-              showError(heading, message);
+    const send = async ({ name, params }, destination) => {
+      let deadline = null;
+      while (!this.closed) {
+        let pending = null;
+        const reply = await remote.addTorrent(
+          {
+            ...params,
+            download_dir: destination,
+            paused,
+            subscribe,
+          },
+          (response) => {
+            if (subscribe && response?.result?.status === 'resolving') {
+              pending = response.result;
+              return;
             }
+            const message = getErrorMessage(response);
+            if (message !== null) {
+              const heading = `Error adding "${name}"`;
+              if (useDownloadFolders) {
+                // Replacing the picker now would cancel other items awaiting a retry.
+                failures.push(`${heading}: ${message}`);
+              } else {
+                showError(heading, message);
+              }
+            }
+          },
+        );
+        if (!pending || this.closed) {
+          return reply;
+        }
+        deadline ??= Date.now() + pending.timeout_seconds * 1000;
+        if (Date.now() >= deadline) {
+          throw new Error(
+            'Topic metadata is still unavailable. Try again later.',
+          );
+        }
+        alert.textContent = 'Waiting for topic metadata…';
+        await new Promise((resolve) => {
+          setTimeout(resolve, pending.retry_seconds * 1000);
+        });
+        if (useDownloadFolders && !this.closed) {
+          await picker.refresh();
+          if (picker.value !== destination) {
+            throw new Error(
+              'Download folder changed. Confirm the destination again.',
+            );
           }
-        },
-      );
+        }
+      }
+      return null;
     };
     const restorePending = (pending) => {
       const transfer = new DataTransfer();
@@ -153,7 +183,7 @@ export class OpenDialog extends EventTarget {
       url_input.value = links.join('\n');
     };
     try {
-      if (await picker.submit(prepare, send, restorePending)) {
+      if (await picker.submit(prepare, send, restorePending, subscribe)) {
         this.close();
         if (failures.length > 0) {
           showError('Could not add some torrents', failures.join('\n'));
