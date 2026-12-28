@@ -255,6 +255,16 @@ test('a removed preset needs a new choice and manual edits survive retry', async
   assert.equal(state.calls[0].params.download_dir, '/manual path');
 });
 
+test('a standalone install without a folder file blocks submission', async (t) => {
+  const { confirm, open, page, state } = await fixture(t);
+  state.settings = null;
+  await open();
+  await page.locator('input[type=url]').fill(link);
+  await page.locator('.destination-retry').waitFor();
+  assert.ok(await confirm.isDisabled());
+  assert.equal(state.calls.length, 0);
+});
+
 test('regular build submits without requesting an external configuration', async (t) => {
   const { confirm, open, page, state } = await fixture(t, 'public_html');
   await open();

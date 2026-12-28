@@ -770,10 +770,10 @@ void tr_session::initImpl(init_data& data)
 
     blocklists_.load(blocklist_dir_, blocklist_enabled());
 
+    setSettings(settings, true);
+
     tr_logAddInfo(
         fmt::format(fmt::runtime(_("Transmission version {version} starting")), fmt::arg("version", LONG_VERSION_STRING)));
-
-    setSettings(settings, true);
 
     tr_utp_init(this);
 
