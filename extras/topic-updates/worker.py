@@ -261,6 +261,8 @@ def isolated(settings, owner, discovery=None):
             if original := discovery.get("original"):
                 (folder / "topic-original.torrent").write_bytes(original)
         (folder / "settings.json").write_text(json.dumps(config))
+        # Only the BEP 9 helper may use a provider-specific source address.
+        bind = discovery.get("magnet_bind", settings) if discovery else settings
         command = [
             settings["daemon"],
             "-f",
@@ -276,9 +278,9 @@ def isolated(settings, owner, discovery=None):
             "-P",
             str(settings["peer_port"]),
             "-i",
-            settings["bind_ipv4"],
+            bind["bind_ipv4"],
             "-I",
-            settings["bind_ipv6"],
+            bind["bind_ipv6"],
         ]
         guardian = [
             sys.executable,
@@ -587,6 +589,17 @@ class Sources:
                 ),
                 "invalid Atom settings",
             )
+            if "magnet_bind" in feed:
+                bind = feed["magnet_bind"]
+                require(
+                    isinstance(bind, dict) and set(bind) == {"bind_ipv4", "bind_ipv6"},
+                    "expected both magnet bind addresses",
+                )
+                try:
+                    socket.inet_pton(socket.AF_INET, bind["bind_ipv4"])
+                    socket.inet_pton(socket.AF_INET6, bind["bind_ipv6"])
+                except (TypeError, ValueError, OSError) as exc:
+                    raise Hold("invalid magnet bind address") from exc
             self.generation[provider] = hashlib.sha256(
                 json.dumps([self.prefixes[provider], feed], sort_keys=True).encode()
             ).hexdigest()

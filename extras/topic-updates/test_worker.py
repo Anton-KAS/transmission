@@ -393,11 +393,50 @@ class TestWorker(unittest.TestCase):
             self.sources.resolve("alpha", "42", row, "topic/alpha/42/pending")
         )
 
+    def test_magnet_route_is_scoped_to_discovery(self):
+        self.enable_feed()
+        feed = self.settings["atom"]["alpha"]
+        route = {"bind_ipv4": "192.0.2.1", "bind_ipv6": "2001:db8::1"}
+        feed.update(magnet_bind=route, proxy="http://proxy.example:3128")
+        discovery = dict(feed, url=URL)
+        with (self.config / "test.owner").open("a") as owner:
+            for request, expected in [(discovery, route), (None, self.settings)]:
+                with (
+                    patch.object(subprocess, "Popen", side_effect=Interrupted) as start,
+                    self.assertRaises(Interrupted),
+                    worker.isolated(self.settings, owner, request),
+                ):
+                    self.fail("unexpected helper startup")
+                guardian = start.call_args.args[0]
+                command = guardian[guardian.index(self.binary) :]
+                self.assertEqual(
+                    command[command.index("-i") + 1], expected["bind_ipv4"]
+                )
+                self.assertEqual(
+                    command[command.index("-I") + 1], expected["bind_ipv6"]
+                )
+                self.assertNotIn(feed["proxy"], command)
+
+    def test_invalid_magnet_route(self):
+        self.enable_feed()
+        for bind in [
+            {"bind_ipv4": "192.0.2.1"},
+            {"bind_ipv4": "::1", "bind_ipv6": "::1"},
+        ]:
+            self.monitor.settings["atom"]["alpha"]["magnet_bind"] = bind
+            with self.assertRaises(worker.Hold):
+                worker.Sources(self.monitor)
+
     def test_atom_private_update_uses_https(self):
         self.subscribe()
         old = self.inbox.read_bytes()
         self.publish(NEW)
         self.enable_feed()
+        # The staging helper must still reach the loopback web seed.
+        self.monitor.settings["atom"]["alpha"]["magnet_bind"] = {
+            "bind_ipv4": "192.0.2.1",
+            "bind_ipv6": "2001:db8::1",
+        }
         self.index(self.digest)
         self.inbox.write_bytes(old)
         with (

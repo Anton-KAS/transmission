@@ -43,8 +43,11 @@ through RPC.
    environment when using RPC authentication. The worker checks the daemon
    configuration path before managing torrents. Keep the worker and daemon
    in the same network namespace. The staging daemon needs its own peer port.
-   Enforce network isolation and VPN routing at the OS or container level.
-   Peer bind addresses alone cannot enforce the HTTP or tracker route.
+   For direct payload downloads keep both the managed daemon and staging
+   helper on the ordinary network. Set the top-level `bind_ipv4` and
+   `bind_ipv6` to the staging helper's direct source addresses. The managed
+   daemon retains its own network settings. The loopback example above is
+   for local testing only.
 4. In Add Torrents, select the managed destination, choose one topic URL or
    file and check **Download updates automatically**. For an existing torrent
    in that directory, select it alone and use the same checkbox in
@@ -144,14 +147,38 @@ after changing settings. Install `topic_feed.py` next to `worker.py`.
   metadata and staging. Its metadata-only mode checks BEP 9 data and stops
   before payload transfer. Existing private torrents skip magnet. New hashes
   can disclose swarm interest before the private flag is known. Enable this
-  only for trusted public feeds. DHT and PEX default to off. Enforce the VPN
-  route for tracker and peer traffic separately from the HTTPS proxy.
+  only for trusted public feeds. DHT and PEX default to off.
 - URL subscriptions wait for the worker. The Web UI retries every
   `request_seconds` until `request_ttl_seconds` expires. Only the client can
   finish the add. Closing the dialog stops retries, though metadata discovery
   may finish. A long staging operation can delay requests. Failed sources
   back off exponentially up to `max_backoff_seconds`. Keep the index, cache
   and request directory private. Monitor disk usage as subscriptions grow.
+
+### Separate metadata and payload routes
+
+Use a VPN-backed CONNECT proxy in the feed and resolver settings for HTTPS
+requests. The proxy applies only to those requests. By default magnet
+discovery uses the same source addresses as the staging helper. To route
+magnet metadata separately, add this optional object inside `atom.alpha`
+and replace both example addresses with local addresses assigned to the
+metadata route.
+
+```json
+{
+  "magnet_bind": {
+    "bind_ipv4": "192.0.2.10",
+    "bind_ipv6": "2001:db8::10"
+  }
+}
+```
+
+Only the metadata helper receives these overrides. Payload transfers,
+including staged updates, keep their original bindings. Enforce routing
+for both address families with host or container policy. Binding a source
+address alone cannot guarantee the route for peers, DNS or trackers.
+Keep global proxy variables and a VPN default route out of the payload
+environment. Verify both egress paths before deployment.
 
 ## Publication and recovery
 
