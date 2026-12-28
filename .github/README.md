@@ -29,7 +29,7 @@ Transmission 4.1.5 can recheck existing files when you add a newer torrent. This
 
 In **Add Torrents**, enter one configured topic URL or choose a torrent file. Select the managed folder and check **Download updates automatically**. The checkbox appears only when the daemon advertises topic support and is off by default.
 
-Select one existing torrent and open **Inspector → Info**. Check **Download updates automatically** below **Labels** to subscribe, or clear it to unsubscribe. This preserves the torrent’s pause state and other labels. You do not need to add the torrent again. The torrent must be in the managed folder and its metadata must identify one configured topic. Updates wait until a trusted source confirms the installed hash.
+Select one existing torrent and open **Inspector → Info**. Check **Download updates automatically** below **Labels** to subscribe, or clear it to unsubscribe. This preserves the torrent’s pause state and other labels. You do not need to add the torrent again. The torrent must be in the managed folder. Equivalent bind mount paths work. For a missing URL the worker looks up the exact installed hash in [Atom history or an optional local XML snapshot](../extras/topic-updates/README.md#link-an-existing-torrent). If the lookup fails, paste the exact topic URL and select **Link and subscribe**. A manual link explicitly confirms which release you chose. A fresh revision is still required.
 
 | Before | After |
 | --- | --- |

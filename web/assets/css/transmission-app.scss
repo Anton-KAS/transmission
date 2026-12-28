@@ -1010,6 +1010,17 @@ a {
     gap: 6px;
   }
 
+  form:not([hidden]) {
+    display: grid;
+    gap: 6px;
+    margin-top: 6px;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  input[type='url'] {
+    min-width: 0;
+  }
+
   [role='status']:not(:empty) {
     margin-top: 6px;
     overflow-wrap: anywhere;

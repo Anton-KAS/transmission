@@ -39,6 +39,13 @@ export class Inspector extends EventTarget {
     this.elements.info.updates.addEventListener('change', () =>
       this._setTopicUpdates(),
     );
+    const { manual, updates, url } = this.elements.info;
+    manual.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!manual.hidden && !updates.disabled && !updates.checked) {
+        this._setTopicUpdates(url.value.trim());
+      }
+    });
     this.elements.dismiss.addEventListener('click', () => this.close());
     Object.seal(this);
 
@@ -132,9 +139,21 @@ export class Inspector extends EventTarget {
     label.append(updates, 'Download updates automatically');
     const feedback = document.createElement('div');
     feedback.setAttribute('role', 'status');
-    topic.append(label, feedback);
+    const manual = document.createElement('form');
+    manual.hidden = true;
+    const url = document.createElement('input');
+    url.type = 'url';
+    url.required = true;
+    url.maxLength = 4096;
+    url.placeholder = 'Paste the exact topic URL';
+    url.setAttribute('aria-label', 'Topic URL');
+    const link = document.createElement('button');
+    link.type = 'submit';
+    link.textContent = 'Link and subscribe';
+    manual.append(url, link);
+    topic.append(label, feedback, manual);
     root.append(topic);
-    return { ...elements, feedback, topic, updates };
+    return { ...elements, feedback, link, manual, topic, updates, url };
   }
 
   static _createListPage(list_type, list_id) {
@@ -217,6 +236,8 @@ export class Inspector extends EventTarget {
     this.torrents = [...torrents];
     if (this.torrents.length !== 1 || previous !== this.torrents[0]) {
       this.elements.info.feedback.textContent = '';
+      this.elements.info.manual.hidden = true;
+      this.elements.info.url.value = '';
     }
     for (const t of this.torrents) {
       t.addEventListener(key, callback);
@@ -290,12 +311,17 @@ export class Inspector extends EventTarget {
       this.topic_request !== null ||
       !torrent.getHashString() ||
       (!subscribed && torrent.needsMetaData());
+    info.link.disabled = info.url.disabled = info.updates.disabled;
+    if (subscribed) {
+      info.manual.hidden = true;
+      info.url.value = '';
+    }
   }
 
-  async _setTopicUpdates() {
+  async _setTopicUpdates(topicUrl = '') {
     const [torrent] = this.torrents;
     const { info } = this.elements;
-    const enabled = info.updates.checked;
+    const enabled = Boolean(topicUrl) || info.updates.checked;
     const hash = torrent.getHashString();
     this.topic_request = { enabled, torrent };
     info.feedback.textContent = '';
@@ -309,6 +335,7 @@ export class Inspector extends EventTarget {
         info.feedback.textContent = message;
       }
     };
+    const showError = (message) => showMessage(`⚠️ ${message}`);
     try {
       const http = await this.controller.remote.setTopicUpdates(
         hash,
@@ -327,15 +354,25 @@ export class Inspector extends EventTarget {
               );
             }
           } else {
-            showMessage(
-              (response && getErrorMessage(response)) ||
-                'Could not change topic updates.',
-            );
+            const message = response && getErrorMessage(response);
+            if (
+              selected() &&
+              enabled &&
+              message === 'No unique configured topic found'
+            ) {
+              info.manual.hidden = false;
+              showError(
+                'No matching topic found. Link only the same release and quality.',
+              );
+            } else {
+              showError(message || 'Could not change topic updates.');
+            }
           }
         },
+        topicUrl,
       );
       if (!http) {
-        showMessage(
+        showError(
           'Connection lost. Check the subscription after reconnecting.',
         );
       }

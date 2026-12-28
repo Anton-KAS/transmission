@@ -13,14 +13,13 @@ through RPC.
 | --- | --- |
 | Local trusted publisher | Use the base settings below and publish the current file in the [inbox](#trusted-sources). No feed or network resolver is required. |
 | Topic URL with automatic discovery | Start with the [complete worker example](topic-worker.example.json). Configure the feeds and tracker allowlist. If you have no HTTPS resolver, remove `sources` and `"https"` from the [source order](#source-order-and-fallback). |
-| Existing torrent or local file | Use either setup. The saved metadata must identify one topic. The worker needs trusted evidence of the installed hash before replacing it. |
+| Existing torrent or local file | Use either setup. For a missing URL, add the file normally and [link the installed torrent](#link-an-existing-torrent). |
 
 The complete example uses provider `alpha` from the
 [provider rules example](../../docs/topic-subscriptions.md#configuring-the-offline-preview).
 For `https://forum.example/topics?id=42`, the provider is `alpha`, the topic
 ID is `42` and the optional inbox file is `topic-inbox/alpha/42.torrent`.
-The worker never needs to open the forum page. A file without a recognized
-topic URL cannot be linked by its name or hash alone.
+The worker never needs to open the forum page. The worker never matches torrents by title.
 
 ## Setup
 
@@ -77,6 +76,56 @@ topic URL cannot be linked by its name or hash alone.
 5. Start the torrent when ready. Updates wait until the download is
    complete and actively seeding. After saving the subscription, you can close
    the browser. The worker must stay running.
+
+### Link an existing torrent
+
+In **Inspector → Info**, check **Download updates automatically**. If the
+saved file lacks a topic URL, the daemon checks a short-lived suggestion
+for this exact info hash. The worker refreshes suggestions each poll and
+retains observed provider, prefix, hash and topic associations in SQLite.
+History lasts 365 days by default. Change `history_days` (1–3650) in
+`topic-worker.json` to adjust this window. This setting does not extend
+the lifetime of a live revision. Only a unique association is suggested.
+An older installation can import observations still present for the same
+feed configuration. It cannot reconstruct unseen revisions.
+
+If no match appears, paste the exact configured URL and click **Link and
+subscribe**. This explicitly confirms the installed hash belongs to that
+topic. Check release group, season and quality first. The daemon rejects
+unconfigured URLs and conflicting recognized hints. It never navigates to
+the URL. A URL-less torrent needs a fresh matching Atom observation to
+upgrade, including after a manual link. A URL cannot add an unmonitored
+section to the feed list. If the desired topic is missing, check feed
+coverage and wait for a new observation. The subscription survives restart.
+
+**Optional historical snapshot.** Install `topic_dump.py` next to `worker.py`
+and merge these keys into the worker configuration only if you have a
+trusted, locally maintained XML snapshot. Keys are configured Atom provider
+IDs. No download or extraction service is enabled.
+
+```json
+{
+  "history_days": 365,
+  "history_dumps": { "alpha": "/example/index/history.xml" }
+}
+```
+
+Use a regular uncompressed file outside the download tree. Restrict writes to
+the administrator. The snapshot is trusted to associate an old hash with a
+topic, so verify its provenance. Replace it atomically. The parser reads
+`<torrent id="42">` records with direct children `<torrent hash="…"/>` and
+`<old hash="…"/>`. It ignores deleted records, rejects DTDs and keeps only
+installed hash matches. The worker scans on restart, file changes or
+when new installed hashes appear. Large scans can delay a poll for up to
+600 seconds. An unavailable configured snapshot defers new automatic links to avoid
+missing conflicting evidence. Remove the setting to use Atom history alone.
+The snapshot never selects a new revision, tracker or network route.
+
+The managed directory may be visible through multiple bind mounts. The
+worker keeps the torrent’s existing path and rejects overlapping destinations.
+A complete active seed reporting the exact tracker error `Torrent not registered`
+can still be checked for an update. Other tracker errors and local errors
+remain blocked. The error by itself is never evidence of a replacement.
 
 ### Update mode
 
@@ -382,7 +431,7 @@ seeding. The local test suite cannot establish a deployment's VPN route.
 | Symptom or worker message | What to check |
 | --- | --- |
 | Checkbox missing or disabled | Use matching fork builds. Check provider rules, the worker config file and `session_get.topic_updates`. In Inspector select exactly one torrent and wait for metadata. |
-| `No unique configured topic found` | Check the full URL against the configured prefix and decimal ID. For a file, check the [supported metadata fields](../../docs/topic-subscriptions.md#configuring-the-offline-preview). |
+| `No unique configured topic found` | Try [linking the installed torrent](#link-an-existing-torrent). Check the full URL against the configured prefix and decimal ID. For a file, check the [supported metadata fields](../../docs/topic-subscriptions.md#configuring-the-offline-preview). |
 | `Waiting for topic metadata…` | Check the running worker, feed coverage, tracker intersection, proxy and resolver logs. Retry after the timeout. A cancelled request cannot add a torrent by itself. |
 | Checked, but waiting for confirmation | A subscription can be pending. If the feed already moved to a newer hash, the worker needs proof of the installed hash, for example a trusted inbox copy of that revision. |
 | `conflicting Atom hashes` | Two fresh entries disagree at the newest timestamp. Wait for a corrected feed or expiry. The resolver cannot override this conflict. |
