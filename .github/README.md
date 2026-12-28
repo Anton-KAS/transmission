@@ -40,7 +40,7 @@ With optional Atom feeds the worker can find a topic automatically and fetch ver
 
 The worker updates complete, actively seeding v1 directory torrents when existing paths and contents stay unchanged. Transmission downloads missing pieces into a private copy. The worker verifies the result before switching directories and keeps the previous version for recovery.
 
-[Setup, trusted sources and recovery](../extras/topic-updates/README.md) · [Light and dark screenshots](https://github.com/Anton-KAS/transmission/pull/9)
+[Complete worker example](../extras/topic-updates/topic-worker.example.json) · [Troubleshooting](../extras/topic-updates/README.md#troubleshooting) · [Setup, trusted sources and recovery](../extras/topic-updates/README.md) · [Light and dark screenshots](https://github.com/Anton-KAS/transmission/pull/9)
 
 ## Build for Ubuntu
 

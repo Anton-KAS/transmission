@@ -22,6 +22,14 @@ Some of Transmission's behavior can also be customized via environment variables
 GTK, CLI and daemon (both on a Mac and Linux) use a [JSON](https://www.json.org/) formatted file, mainly because of its human readability.
 (Consult the [JSON website](https://www.json.org/) for detailed information)
 
+### Topic subscriptions in this fork
+
+The optional [topic worker](../extras/topic-updates/README.md) reads
+`topic-worker.json` beside `topic-providers.json` in the dedicated daemon's
+configuration directory. Its [route settings](../extras/topic-updates/README.md#separate-metadata-and-payload-routes)
+apply only to the worker. Configure the managed daemon's own HTTP proxy
+and network policy separately.
+
 ### Reload Settings
 You can make the daemon reload the settings file by sending it the `SIGHUP` signal.
 Or simply run either of the following commands:

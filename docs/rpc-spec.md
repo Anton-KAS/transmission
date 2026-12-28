@@ -631,8 +631,12 @@ authenticity or as permission to contact a host or replace files.
 
 ### 3.10 Subscribing to a topic (experimental fork extension)
 
-When `session_get.topic_updates` is true the daemon recognizes the worker
-configuration and provider rules. This flag does not check worker liveness.
+The daemon sets `session_get.topic_updates` when provider rules are enabled
+and `topic-worker.json` exists. This flag checks neither the contents of the
+worker file nor worker liveness. Configure [worker routes](../extras/topic-updates/README.md#separate-metadata-and-payload-routes)
+in that file. They are outside `session_set` and do not change managed
+daemon network settings.
+
 Use `torrent_topic_add` with the ordinary `torrent_add` parameters and exactly
 one topic URL in `filename` or a base64 torrent in `metainfo`. Select the
 worker's managed directory. Without Atom, a URL needs a trusted inbox
@@ -657,6 +661,34 @@ other labels and the current run state. The result contains `hash_string`,
 `labels` and `topic_updates`. A new binding awaiting a trusted observation of
 the installed hash also returns `status: "pending"`. The boolean field
 `torrent_get.topic_updates` includes pending subscriptions.
+
+#### Example requests
+
+With the [sample worker settings](../extras/topic-updates/topic-worker.example.json)
+and the provider rules from section 3.9, request a paused subscription.
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"torrent_topic_add","params":{"filename":"https://forum.example/topics?id=42","download_dir":"/example/downloads","paused":true}}
+```
+
+With a running worker and no prepared result yet, the response can be
+
+```json
+{"jsonrpc":"2.0","id":2,"result":{"status":"resolving","retry_seconds":2,"timeout_seconds":300}}
+```
+
+Retry with the original options. Stop retrying when the user cancels or
+the deadline passes. A saved subscription with a pending binding already
+exists and needs no add retry.
+
+To subscribe an existing torrent, substitute its current `hash_string`
+from `torrent_get`. Send `false` for `topic_updates` to unsubscribe.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"torrent_topic_set","params":{"hash_string":"0123456789abcdef0123456789abcdef01234567","topic_updates":true}}
+```
+
+#### Publication lock
 
 During publication the daemon rejects concurrent mutating RPC calls with
 a system error. Read requests remain available.

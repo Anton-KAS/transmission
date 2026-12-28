@@ -7,6 +7,21 @@ inbox, network route and RPC clients. The worker can replace directories and
 remove obsolete torrent entries. It never requests deletion of payload data
 through RPC.
 
+## Choose a setup
+
+| Starting point | What to configure |
+| --- | --- |
+| Local trusted publisher | Use the base settings below and publish the current file in the [inbox](#trusted-sources). No feed or network resolver is required. |
+| Topic URL with automatic discovery | Start with the [complete worker example](topic-worker.example.json). Configure the feeds and tracker allowlist. Remove `sources` if you have no HTTPS resolver. |
+| Existing torrent or local file | Use either setup. The saved metadata must identify one topic. The worker needs trusted evidence of the installed hash before replacing it. |
+
+The complete example uses provider `alpha` from the
+[provider rules example](../../docs/topic-subscriptions.md#configuring-the-offline-preview).
+For `https://forum.example/topics?id=42`, the provider is `alpha`, the topic
+ID is `42` and the optional inbox file is `topic-inbox/alpha/42.torrent`.
+The worker never needs to open the forum page. A file without a recognized
+topic URL cannot be linked by its name or hash alone.
+
 ## Setup
 
 1. Build the daemon and Web UI from the same commit. Use Python 3.11 or newer
@@ -16,7 +31,12 @@ through RPC.
    the incomplete directory and watch directory. The daemon suppresses the
    watch directory when the worker configuration is present.
 2. Install [topic-providers.json](../../docs/topic-subscriptions.md#configuring-the-offline-preview)
-   and the following `topic-worker.json` in the daemon configuration directory.
+   and either the base settings below or the complete example as
+   `topic-worker.json` in the daemon configuration directory. Keep each file
+   within 64 KiB. Create the download directory first and use absolute paths.
+   Keep the worker keys in snake_case, separate from daemon `settings.json`.
+   Set `CONFIG_DIR` to the absolute path of this dedicated configuration
+   directory for the commands below.
    Replace all example values. Only the daemon user and administrator should
    have access to configuration, journals and backup directories.
 
@@ -25,7 +45,7 @@ through RPC.
   "daemon": "/example/bin/transmission-daemon",
   "download_dir": "/example/downloads",
   "rpc_port": 9091,
-  "peer_port": 51414,
+  "peer_port": 51415,
   "bind_ipv4": "127.0.0.1",
   "bind_ipv6": "::1",
   "poll_seconds": 900,
@@ -54,17 +74,39 @@ through RPC.
    **Inspector → Info**. The daemon reads the saved metadata and keeps the
    current pause state. Clear the checkbox to unsubscribe. A previously
    verified binding can be reused for the same provider, topic and hash.
-5. Start the torrent when ready. A paused or incomplete subscription waits until it is actively
-   seeding. Closing the browser
-   has no effect on polling. Inspect worker logs for held updates.
+5. Start the torrent when ready. Updates wait until the download is
+   complete and actively seeding. After saving the subscription, you can close
+   the browser. The worker must stay running.
+
+### Verify the setup
+
+1. Check both JSON files with `python3 -m json.tool "$CONFIG_DIR/topic-providers.json"`
+   and `python3 -m json.tool "$CONFIG_DIR/topic-worker.json"`. This checks
+   syntax only. Keep the output private.
+2. Start the dedicated daemon, then one worker. Check its logs for startup
+   errors. The [offline RPC preview](../../docs/rpc-spec.md#39-recognizing-a-topic-fork-extension)
+   should return `matched`, `alpha` and `42` for the example URL. A match
+   verifies only the rule. It does not check feed coverage or network access.
+3. On an isolated session with a trusted test topic, uncheck **Start when
+   added** and enable automatic updates. Keep the dialog open until the
+   torrent appears. Check the subscription in **Inspector → Info** after
+   reloading. A paused add can still fetch metadata from peers.
+4. To test publication, start a synthetic torrent, wait for seeding and
+   publish a compatible revision. Look for `Updated` and the backup folder
+   in worker logs. The [isolated suite](#isolated-tests) exercises this flow.
+
+The optional `--once` flag runs a full poll and exits. It can recover a
+transaction, expire backups and replace torrents. Use it only with the
+continuous worker stopped. URL requests submitted after it exits must
+wait for the next run.
 
 ## Trusted sources
 
 A trusted publisher can atomically replace
 `$CONFIG_DIR/topic-inbox/<provider_id>/<topic_id>.torrent`. Match the URL
 inside the metadata to a configured rule. Without Atom, a topic URL requires
-an existing inbox entry. A local file with a unique hint can start without one. In that
-case the worker must observe its exact hash from a trusted source before
+an existing inbox entry. A local file with a unique hint can start without
+one. In that case the worker must observe its exact hash from a trusted source before
 accepting a newer version. A missing historical hash leaves it pending.
 There is no dependency on a database dump.
 
@@ -85,8 +127,14 @@ scraping or provider API is assumed.
 }
 ```
 
-The proxy must support CONNECT. Set `proxy` to JSON null only for an explicitly
-direct route. Omit `token_env` for public endpoints. Other endpoints receive
+For private endpoints, set the environment variable named by `token_env`
+on the worker. Its name must start with `TR_TOPIC_SOURCE_`. The Web UI
+does not collect forum credentials or reuse browser sessions. RPC credentials
+are separate from provider credentials.
+
+Without a global `routes` block, each feed provider and resolver needs
+its own `proxy` field. Supply an HTTP proxy with CONNECT support or set
+`proxy` to JSON null for a direct route. Omit `token_env` for public endpoints. Other endpoints receive
 the named bearer token over TLS. Redirects and proxy fallback are disabled.
 An unavailable endpoint holds the update. Only use publishers
 authorized to select the payload. Matching a metadata comment alone gives
@@ -155,6 +203,24 @@ after changing settings. Install `topic_feed.py` next to `worker.py`.
   back off exponentially up to `max_backoff_seconds`. Keep the index, cache
   and request directory private. Monitor disk usage as subscriptions grow.
 
+### Timing and limits
+
+| Setting | Meaning |
+| --- | --- |
+| `poll_seconds` | Delay after a full poll, in seconds. One busy staging job can extend the interval. |
+| `request_seconds` | URL request check and client retry interval, default 2 seconds with Atom enabled. |
+| `atom.<id>.request_ttl_seconds` | URL request lifetime, default 300 seconds. Must exceed `request_seconds`. |
+| `atom.<id>.timeout_seconds` | Wait for magnet metadata, in seconds. Allow extra time in the URL request lifetime for HTTPS fallback. |
+| `timeout_seconds` | Timeout for individual transfer and verification waits. A fenced recheck can take longer. |
+| `max_backoff_seconds` | Cap for exponential retry delays, default 86400 seconds. |
+| `limit_kbps` | Transmission helper download speed limit in kB/s. |
+| `max_download_bytes` | Per-update payload budget. Include [pieces shared with old files](../../docs/topic-subscriptions.md#what-transmission-downloads). |
+| `max_backups`, `retention_seconds` | Staging stops at the backup limit. Automatic backup deletion is disabled by default. See [recovery](#publication-and-recovery). |
+
+Use positive integers for these settings, except that `retention_seconds`
+can be zero. Restart the worker after changing its configuration. Restart
+the daemon as well if provider rules or managed-session settings change.
+
 ### Separate metadata and payload routes
 
 Merge the following optional settings into `topic-worker.json` and restart
@@ -204,6 +270,32 @@ Each route accepts `direct` or `proxy`. Specify all four when enabling
   managed daemon keep its existing network settings. Without `routes`, the
   existing per-provider `proxy` and optional `magnet_bind` settings still
   apply. With `routes`, the choices above take precedence for all providers.
+
+For an HTTP proxy without transparent peer routing, set `atom` and
+`resolver` to `proxy`, set `magnet` and `payload` to `direct` and omit
+`proxy_bind`. This exposes magnet discovery to the direct network.
+To keep metadata on the proxy network and content direct, use the complete
+example with separate local addresses for the two routes.
+
+Verify the split in an isolated deployment. Check proxy logs for feed
+and resolver requests. Check the network policy counters for metadata
+peers when adding a new, uncached topic on pause. Then trigger a synthetic
+update and verify that the staging helper transfers pieces via the direct
+network. Check the managed daemon separately for initial downloads and
+seeding. The local test suite cannot establish a deployment's VPN route.
+
+## Troubleshooting
+
+| Symptom or worker message | What to check |
+| --- | --- |
+| Checkbox missing or disabled | Use matching fork builds. Check provider rules, the worker config file and `session_get.topic_updates`. In Inspector select exactly one torrent and wait for metadata. |
+| `No unique configured topic found` | Check the full URL against the configured prefix and decimal ID. For a file, check the [supported metadata fields](../../docs/topic-subscriptions.md#configuring-the-offline-preview). |
+| `Waiting for topic metadata…` | Check the running worker, feed coverage, tracker intersection, proxy and resolver logs. Retry after the timeout. A cancelled request cannot add a torrent by itself. |
+| Checked, but waiting for confirmation | A subscription can be pending. If the feed already moved to a newer hash, the worker needs proof of the installed hash, for example a trusted inbox copy of that revision. |
+| `conflicting Atom hashes` | Two fresh entries disagree at the newest timestamp. Wait for a corrected feed or expiry. The resolver cannot override this conflict. |
+| `manual review or additional download budget required` | Check the layout and estimated bytes with [update preview](../../docs/rpc-spec.md#38-previewing-an-updated-torrent-fork-extension). Renames and changed retained data need manual review. |
+| `backup limit reached` | Inspect retained backups and retention settings before freeing space. Preserve any active journal and staging trees. |
+| RPC writes stay blocked after a crash | Follow [publication and recovery](#publication-and-recovery). Keep the original configuration and both directory trees. |
 
 ## Publication and recovery
 
