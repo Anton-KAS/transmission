@@ -13,6 +13,8 @@ namespace libtransmission
 // 64-byte capability followed by the two 40-character infohashes.
 [[nodiscard]] std::optional<std::string> topic_fence(std::string_view config_dir);
 
+[[nodiscard]] bool is_topic_label(std::string_view label);
+
 struct TopicMatch
 {
     std::string_view status;

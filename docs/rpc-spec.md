@@ -643,6 +643,15 @@ newly subscribed by hash returns `hash_string`. Remove its reserved
 `topic/...` label to unsubscribe. For a one-time URL add the Web UI sends
 `topic_updates: false` on `torrent_add`, which allows resolving configured
 topic URLs from the inbox. Omit the field for normal URL semantics.
+For an installed torrent, call `torrent_topic_set` with exactly two arguments,
+`hash_string` (the installed info hash) and `topic_updates` (boolean).
+Enabling uses the saved metainfo and the managed directory. Disabling works
+even if the inbox entry is missing. Both actions are idempotent and preserve
+other labels and the current run state. The result contains `hash_string`,
+`labels` and `topic_updates`. A new binding awaiting a trusted observation of
+the installed hash also returns `status: "pending"`. The boolean field
+`torrent_get.topic_updates` includes pending subscriptions.
+
 During publication the daemon rejects concurrent mutating RPC calls with
 a system error. Read requests remain available.
 

@@ -10,6 +10,7 @@
 #include "libtransmission/file.h"
 #include "libtransmission/quark.h"
 #include "libtransmission/tr-strbuf.h"
+#include "libtransmission/utils.h"
 #include "libtransmission/variant.h"
 
 using namespace std::literals;
@@ -63,6 +64,18 @@ bool valid_prefix(std::string_view s)
         path.find("//") == path.npos && path.find("/.") == path.npos;
 }
 } // namespace
+
+// Keep this grammar in sync with the worker. User labels can share the prefix.
+bool is_topic_label(std::string_view label)
+{
+    if (tr_strv_sep(&label, "/"sv) != "topic"sv || !token(tr_strv_sep(&label, "/"sv)))
+    {
+        return false;
+    }
+    auto const id = tr_strv_sep(&label, "/"sv);
+    return !id.empty() && id.size() <= 19 && id.front() != '0' && id.find_first_not_of("0123456789"sv) == id.npos &&
+        (label == "pending"sv || (label.size() == 40 && label.find_first_not_of("0123456789abcdef"sv) == label.npos));
+}
 
 std::string read_topic_file(std::string_view path, size_t limit)
 {

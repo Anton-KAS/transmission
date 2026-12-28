@@ -240,6 +240,114 @@ class TestWorker(unittest.TestCase):
         self.assertTrue(rows[0]["labels"])
         self.assertEqual(Path(rows[0]["download_dir"]), self.dest)
 
+    def add_existing(self):
+        self.old = self.rpc(
+            "torrent_add",
+            metainfo=worker.encoded(self.inbox),
+            download_dir=str(self.dest),
+            paused=True,
+            labels=["Series", "topic/personal"],
+        )["torrent_added"]["hash_string"]
+        return self.rpc.wait(self.old, 10)
+
+    def toggle(self, enabled):
+        return self.rpc(
+            "torrent_topic_set", hash_string=self.old, topic_updates=enabled
+        )
+
+    def test_inspector_save_failure(self):
+        before = self.add_existing()
+        resume = next(
+            path for path in self.config.iterdir() if path.name.lower() == "resume"
+        )
+        backup = resume.rename(self.config / "backup")
+        try:
+            resume.touch()
+            with self.assertRaises(worker.Hold):
+                self.toggle(True)
+            self.assertEqual(self.rpc.get(self.old)["labels"], before["labels"])
+        finally:
+            resume.unlink()
+            backup.rename(resume)
+        self.publish(NEW)
+        self.assertEqual(self.toggle(True)["status"], "pending")
+
+    def test_inspector_toggle(self):
+        def subscribed():
+            return self.rpc("torrent_get", ids=[self.old], fields=["topic_updates"])[
+                "torrents"
+            ][0]["topic_updates"]
+
+        before = self.add_existing()
+        labels = self.toggle(True)["labels"]
+        self.assertTrue(subscribed())
+        self.assertIn("topic/alpha/42/" + self.old, labels)
+        self.assertEqual(self.toggle(True)["labels"], labels)
+        self.proc.kill()
+        self.proc.wait()
+        self.stop()
+        self.start()
+        self.assertEqual(self.rpc.get(self.old)["labels"], labels)
+        self.inbox.unlink()
+        for _ in range(2):
+            self.assertEqual(self.toggle(False)["labels"], before["labels"])
+        self.assertFalse(subscribed())
+        self.assertEqual(self.rpc.get(self.old)["status"], 0)
+        self.assertEqual(self.server.sent, 0)
+        self.assert_version(OLD)
+
+    def test_inspector_rejects_mismatch(self):
+        before = self.add_existing()
+        self.publish(NEW, URL + "1")
+        for enabled in (True, "false", 1, None):
+            with self.assertRaises(worker.Hold):
+                self.toggle(enabled)
+        with self.assertRaises(worker.Hold):
+            self.rpc("torrent_topic_set", hash_string="0" * 40, topic_updates=True)
+        self.publish(NEW)
+        Path(before["torrent_file"]).write_bytes(self.inbox.read_bytes())
+        with self.assertRaises(worker.Hold):
+            self.toggle(True)
+        self.assertEqual(self.rpc.get(self.old)["labels"], before["labels"])
+        self.assert_version(OLD)
+
+    def test_inspector_newer_source_requires_proof(self):
+        self.add_existing()
+        self.publish(NEW)
+        result = self.toggle(True)
+        self.assertEqual(result["status"], "pending")
+        self.assertTrue(result["topic_updates"])
+        self.assertEqual(result["hash_string"], self.old)
+        self.monitor.poll()
+        self.assertIsNone(
+            self.monitor.db.execute("SELECT digest FROM binding").fetchone()
+        )
+        self.assert_version(OLD)
+
+    def test_inspector_subscription_download(self):
+        self.add_existing()
+        self.toggle(True)
+        self.toggle(False)
+        self.stop()
+        self.start()
+        self.publish(NEW)
+        self.assertIn("topic/alpha/42/" + self.old, self.toggle(True)["labels"])
+        self.rpc("torrent_start", ids=[self.old])
+        for _ in range(50):
+            if self.rpc.get(self.old)["status"] == 6:
+                break
+            time.sleep(0.1)
+        self.publish(NEW)
+        self.monitor.poll()
+        self.assert_version(NEW)
+        self.assertEqual(self.server.sent, 32768)
+        self.old = self.rpc("torrent_get", fields=["hash_string"])["torrents"][0][
+            "hash_string"
+        ]
+        self.assertEqual(
+            sorted(self.toggle(False)["labels"]), ["Series", "topic/personal"]
+        )
+
     def test_download(self):
         self.subscribe(upload=True)
         self.publish(NEW)

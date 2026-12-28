@@ -639,6 +639,7 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "topic_prefix"sv, // topic discovery
     "topic_updates"sv, // topic updates
     "topic_url"sv, // topic discovery
+    "topic_verified"sv, // .resume
     "torrent-add"sv, // rpc
     "torrent-added"sv, // rpc
     "torrent-added-notification-enabled"sv, // gtk app, qt app
@@ -681,6 +682,7 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "torrent_stop"sv, // rpc
     "torrent_topic_add"sv, // topic updates
     "torrent_topic_preview"sv, // topic discovery
+    "torrent_topic_set"sv, // topic discovery
     "torrent_update_preview"sv, // rpc
     "torrent_verify"sv, // rpc
     "torrents"sv, // rpc

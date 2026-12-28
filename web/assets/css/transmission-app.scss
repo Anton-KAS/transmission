@@ -1000,6 +1000,22 @@ a {
   }
 }
 
+.inspector-topic {
+  grid-column: span 2;
+  margin-top: 6px;
+
+  label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  [role='status']:not(:empty) {
+    margin-top: 6px;
+    overflow-wrap: anywhere;
+  }
+}
+
 .inspector-info-magnet button {
   background-color: var(--color-fg-primary);
 

@@ -697,6 +697,12 @@ namespace make_torrent_field_helpers
 }
 } // namespace make_torrent_field_helpers
 
+bool follows_topic(tr_torrent const& tor)
+{
+    auto const& labels = tor.labels();
+    return std::any_of(labels.begin(), labels.end(), [](auto label) { return libtransmission::is_topic_label(label.sv()); });
+}
+
 [[nodiscard]] auto constexpr isSupportedTorrentGetField(tr_quark key)
 {
     switch (key)
@@ -769,6 +775,7 @@ namespace make_torrent_field_helpers
     case TR_KEY_source:
     case TR_KEY_start_date:
     case TR_KEY_status:
+    case TR_KEY_topic_updates:
     case TR_KEY_torrent_file:
     case TR_KEY_total_size:
     case TR_KEY_tracker_list:
@@ -932,6 +939,8 @@ namespace make_torrent_field_helpers
         return st.startDate;
     case TR_KEY_status:
         return st.activity;
+    case TR_KEY_topic_updates:
+        return follows_topic(tor);
     case TR_KEY_torrent_file:
         return tor.torrent_file();
     case TR_KEY_total_size:
@@ -1108,7 +1117,7 @@ bool adds_topic_label(tr_torrent::labels_t const& labels, tr_torrent::labels_t c
         labels.end(),
         [&](auto const& label)
         {
-            return tr_strv_starts_with(label.sv(), "topic/"sv) &&
+            return libtransmission::is_topic_label(label.sv()) &&
                 std::find(current.begin(), current.end(), label) == current.end();
         });
 }
@@ -1898,13 +1907,45 @@ bool topic_updates_enabled(tr_session const& session)
     return session.topic_rules().enabled() && tr_sys_path_exists(tr_pathbuf{ session.configDir(), "/topic-worker.json"sv });
 }
 
+void save_topic_labels(tr_torrent* tor, tr_torrent::labels_t const& labels, tr_rpc_idle_data* data, std::string_view proof)
+{
+    auto const previous = tor->labels();
+    if (previous != labels)
+    {
+        if (!tor->session->mayWriteConfigDir())
+        {
+            tr_rpc_idle_done(data, JsonRpc::Error::SYSTEM_ERROR, "Cannot save topic settings for this torrent"sv);
+            return;
+        }
+        auto const previous_proof = std::string{ tor->verified_topic() };
+        if (!proof.empty())
+        {
+            tor->set_verified_topic(proof);
+        }
+        tor->set_labels(labels);
+        if (!tor->save_resume_file())
+        {
+            tor->set_verified_topic(previous_proof);
+            tor->set_labels(previous);
+            tr_rpc_idle_done(data, JsonRpc::Error::SYSTEM_ERROR, "Could not save topic settings"sv);
+            return;
+        }
+        tor->session->rpcNotify(TR_RPC_TORRENT_CHANGED, tor);
+    }
+    data->args_out.try_emplace(TR_KEY_hash_string, std::string{ tor->info_hash_string().sv() });
+    data->args_out.try_emplace(TR_KEY_labels, make_torrent_field_helpers::make_labels_vec(*tor));
+    data->args_out.try_emplace(TR_KEY_topic_updates, follows_topic(*tor));
+    tr_rpc_idle_done(data, JsonRpc::Error::SUCCESS, {});
+}
+
 bool add_topic(
     tr_session* session,
     tr_ctor& ctor,
     std::string_view filename,
     std::string_view encoded,
     bool subscribe,
-    tr_rpc_idle_data* data)
+    tr_rpc_idle_data* data,
+    tr_torrent* installed = nullptr)
 {
     using namespace JsonRpc;
     auto const& rules = session->topic_rules();
@@ -1927,17 +1968,19 @@ bool add_topic(
         tr_rpc_idle_done(data, Error::INVALID_PARAMS, message);
         return true;
     };
-    if (!enabled || filename.empty() == encoded.empty() || encoded.size() > 8U * 1024U * 1024U)
+    auto const from_file = installed != nullptr || !encoded.empty();
+    if (!enabled || filename.empty() != from_file || encoded.size() > 8U * 1024U * 1024U)
     {
         return fail("Expected one configured topic URL or torrent file"sv);
     }
     auto uploaded = tr_torrent_metainfo{};
     auto upload = std::string{};
-    if (!encoded.empty())
+    if (from_file)
     {
         auto hints = std::vector<std::string>{};
-        upload = tr_base64_decode(encoded);
-        if (tr_base64_encode(upload) != encoded || !uploaded.parse_update_layout(upload, &hints))
+        upload = installed != nullptr ? libtransmission::read_topic_file(installed->torrent_file(), 6U * 1024U * 1024U) :
+                                        tr_base64_decode(encoded);
+        if ((installed == nullptr && tr_base64_encode(upload) != encoded) || !uploaded.parse_update_layout(upload, &hints))
         {
             return fail("Invalid topic torrent"sv);
         }
@@ -1951,7 +1994,7 @@ bool add_topic(
     auto bytes = libtransmission::read_topic_file(path.sv(), 6U * 1024U * 1024U);
     // A user-supplied file can start immediately. Its hint alone cannot
     // authorize replacement until a trusted source confirms that exact hash.
-    auto const pending = bytes.empty() && !upload.empty();
+    auto pending = bytes.empty() && !upload.empty();
     if (pending)
     {
         bytes = std::move(upload);
@@ -1963,9 +2006,25 @@ bool add_topic(
         return fail("No trusted torrent available for this topic yet"sv);
     }
     auto const actual = rules.match(hints);
-    if (actual.provider != match.provider || actual.topic != match.topic ||
-        (!encoded.empty() && uploaded.info_hash() != candidate.info_hash()) || !ctor.set_metainfo(bytes) ||
-        ctor.metainfo().info_hash() != candidate.info_hash())
+    if (actual.provider != match.provider || actual.topic != match.topic)
+    {
+        return fail("Trusted topic does not match"sv);
+    }
+    if (from_file && uploaded.info_hash() != candidate.info_hash())
+    {
+        // An older installed version can wait for a trusted observation.
+        // Never attach to the newer torrent or treat a hint as proof.
+        if (installed == nullptr ||
+            libtransmission::compare_torrents(uploaded, candidate).status !=
+                libtransmission::TorrentUpdate::Status::AdditionalFiles)
+        {
+            return fail("Trusted torrent hash does not match"sv);
+        }
+        pending = true;
+        candidate = std::move(uploaded);
+        bytes = std::move(upload);
+    }
+    if (!ctor.set_metainfo(bytes) || ctor.metainfo().info_hash() != candidate.info_hash())
     {
         return fail("Trusted topic or torrent hash does not match"sv);
     }
@@ -1978,6 +2037,10 @@ bool add_topic(
         auto const* root = parsed ? parsed->get_if<tr_variant::Map>() : nullptr;
         auto const managed = root ? root->value_if<std::string_view>(TR_KEY_download_dir).value_or(""sv) : ""sv;
         auto* const existing = session->torrents().get(candidate.info_hash());
+        if (installed != nullptr && existing != installed)
+        {
+            return fail("Stored metadata does not match the selected torrent"sv);
+        }
         auto destination = ctor.download_dir(TR_FORCE);
         if (existing != nullptr)
         {
@@ -1991,6 +2054,11 @@ bool add_topic(
         {
             return fail("Select the managed download directory for topic updates"sv);
         }
+        auto const verified = fmt::format("topic/{}/{}/{}", match.provider, match.topic, candidate.info_hash_string().sv());
+        if (existing != nullptr && existing->verified_topic() == verified)
+        {
+            pending = false;
+        }
         auto const proof = pending ? "pending"sv : candidate.info_hash_string().sv();
         auto const label = tr_quark_new(fmt::format("topic/{}/{}/{}", match.provider, match.topic, proof));
         if (existing != nullptr)
@@ -2001,11 +2069,11 @@ bool add_topic(
                 return fail("Torrent already has a subscription"sv);
             }
             current.emplace_back(label);
-            existing->set_labels(current);
-            existing->save_resume_file();
-            session->rpcNotify(TR_RPC_TORRENT_CHANGED, existing);
-            data->args_out.try_emplace(TR_KEY_hash_string, std::string{ candidate.info_hash_string().sv() });
-            tr_rpc_idle_done(data, Error::SUCCESS, {});
+            if (pending)
+            {
+                data->args_out.try_emplace(TR_KEY_status, "pending"sv);
+            }
+            save_topic_labels(existing, current, data, pending ? ""sv : std::string_view{ verified });
             return true;
         }
         auto labels = ctor.labels();
@@ -2176,6 +2244,51 @@ void torrentAdd(tr_session* session, tr_variant::Map const& args, tr_rpc_idle_da
 void torrentTopicAdd(tr_session* session, tr_variant::Map const& args, tr_rpc_idle_data* data)
 {
     torrent_add_impl(session, args, data, true);
+}
+
+void torrentTopicSet(tr_session* session, tr_variant::Map const& args, tr_rpc_idle_data* data)
+{
+    auto const hash = tr_sha1_from_string(args.value_if<std::string_view>(TR_KEY_hash_string).value_or(""sv));
+    auto const* enabled = args.find_if<bool>(TR_KEY_topic_updates);
+    auto* const tor = hash ? session->torrents().get(*hash) : nullptr;
+    if (args.size() != 2 || enabled == nullptr || tor == nullptr || !topic_updates_enabled(*session))
+    {
+        tr_rpc_idle_done(
+            data,
+            JsonRpc::Error::INVALID_PARAMS,
+            "Expected one installed hash and a topic_updates boolean on a configured daemon"sv);
+        return;
+    }
+    auto labels = tor->labels();
+    if (!*enabled || follows_topic(*tor))
+    {
+        auto proof = std::string_view{};
+        if (!*enabled)
+        {
+            for (auto const label : labels)
+            {
+                if (libtransmission::is_topic_label(label.sv()) && tr_strv_ends_with(label.sv(), tor->info_hash_string().sv()))
+                {
+                    proof = label.sv();
+                }
+            }
+            labels.erase(
+                std::remove_if(
+                    labels.begin(),
+                    labels.end(),
+                    [](auto label) { return libtransmission::is_topic_label(label.sv()); }),
+                labels.end());
+        }
+        save_topic_labels(tor, labels, data, proof);
+        return;
+    }
+    if (!tor->has_metainfo())
+    {
+        tr_rpc_idle_done(data, JsonRpc::Error::INVALID_PARAMS, "The saved torrent metadata is unavailable"sv);
+        return;
+    }
+    auto ctor = tr_ctor{ session };
+    add_topic(session, ctor, {}, {}, true, data, tor);
 }
 
 void add_strings_from_var(std::set<std::string_view>& strings, tr_variant const& var)
@@ -3102,11 +3215,12 @@ auto const sync_handlers = small::max_size_map<tr_quark, std::pair<SyncHandler, 
 
 using AsyncHandler = void (*)(tr_session*, tr_variant::Map const&, tr_rpc_idle_data*);
 
-auto const async_handlers = small::max_size_map<tr_quark, std::pair<AsyncHandler, bool /*has_side_effects*/>, 5U>{ {
+auto const async_handlers = small::max_size_map<tr_quark, std::pair<AsyncHandler, bool /*has_side_effects*/>, 6U>{ {
     { TR_KEY_blocklist_update, { blocklistUpdate, true } },
     { TR_KEY_port_test, { portTest, false } },
     { TR_KEY_torrent_add, { torrentAdd, true } },
     { TR_KEY_torrent_topic_add, { torrentTopicAdd, true } },
+    { TR_KEY_torrent_topic_set, { torrentTopicSet, true } },
     { TR_KEY_torrent_rename_path, { torrentRenamePath, true } },
 } };
 

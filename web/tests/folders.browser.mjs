@@ -12,11 +12,18 @@ const hash = 'a'.repeat(40);
 const magnet = `magnet:?xt=urn:btih:${hash}`;
 const link = 'https://example.test/a.torrent';
 const torrent = {
+  comment: link,
   download_dir: '/old',
+  file_stats: [],
+  files: [],
+  hash_string: hash,
   id: 7,
   labels: [],
+  metadata_percent_complete: 1,
   name: 'Example',
+  peers: [],
   status: 0,
+  topic_updates: false,
   tracker_stats: [],
   trackers: [],
 };
@@ -40,7 +47,12 @@ async function fixture(t, root = '../build/web-folders', topics = false) {
     await page.close();
     assert.deepEqual(errors, []);
   });
-  const state = { calls: [], reads: 0, settings: config };
+  const state = {
+    calls: [],
+    reads: 0,
+    settings: config,
+    torrent: { ...torrent },
+  };
   await page.route('**/*', (route) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
@@ -71,7 +83,7 @@ async function fixture(t, root = '../build/web-folders', topics = false) {
           removed: [],
           torrents: [
             params.fields,
-            params.fields.map((field) => torrent[field] ?? 0),
+            params.fields.map((field) => state.torrent[field] ?? 0),
           ],
         });
       case 'free_space':
@@ -79,6 +91,22 @@ async function fixture(t, root = '../build/web-folders', topics = false) {
           return state.delay.resolve(reply);
         }
         return reply({ path: params.path, size_bytes: 123_456_789 });
+      case 'torrent_topic_set': {
+        state.calls.push({ method, params });
+        if (state.rejectTopic) {
+          return route.fulfill({
+            json: { error: { message: 'No topic found' } },
+          });
+        }
+        const labels = params.topic_updates ? [`topic/alpha/42/${hash}`] : [];
+        state.torrent.labels = labels;
+        state.torrent.topic_updates = params.topic_updates;
+        return reply({
+          hash_string: hash,
+          labels,
+          topic_updates: params.topic_updates,
+        });
+      }
       case 'torrent_topic_add':
       case 'torrent_add':
       case 'torrent_set_location':
@@ -447,4 +475,45 @@ test('topic subscription is opt-in and survives folder retry', async (t) => {
   assert.deepEqual(state.calls[0], state.calls[1]);
   assert.equal(state.calls[0].method, 'torrent_topic_add');
   assert.equal(state.calls[0].params.filename, link);
+});
+
+test('inspector toggles one saved torrent and restores its state on failure', async (t) => {
+  const { page, state } = await fixture(t, '../build/web-folders', true);
+  await page.locator('#torrent-list li').first().click();
+  await page.locator('#toolbar-inspector').click();
+  const checkbox = page.getByLabel('Download updates automatically');
+  await checkbox.check();
+  await page
+    .locator('.inspector-info-page')
+    .getByText(`topic/alpha/42/${hash}`)
+    .waitFor();
+  assert.equal(await checkbox.isChecked(), true);
+  await checkbox.uncheck();
+  await page
+    .locator('.inspector-info-page')
+    .getByText(`topic/alpha/42/${hash}`)
+    .waitFor({ state: 'hidden' });
+  assert.equal(await checkbox.isChecked(), false);
+  state.rejectTopic = true;
+  await checkbox.click();
+  await page.getByText('No topic found').waitFor();
+  assert.equal(await checkbox.isChecked(), false);
+  assert.deepEqual(
+    state.calls,
+    [true, false, true].map((enabled) => ({
+      method: 'torrent_topic_set',
+      params: { hash_string: hash, topic_updates: enabled },
+    })),
+  );
+});
+
+test('inspector hides topic subscriptions on older daemons', async (t) => {
+  const { page } = await fixture(t);
+  await page.locator('#torrent-list li').first().click();
+  await page.locator('#toolbar-inspector').click();
+  await page.locator('.inspector-info-page').waitFor();
+  assert.equal(
+    await page.getByLabel('Download updates automatically').isVisible(),
+    false,
+  );
 });

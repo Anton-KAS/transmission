@@ -150,6 +150,10 @@ void save_labels(tr_variant::Map& map, tr_torrent const* tor)
         list.emplace_back(tr_variant::unmanaged_string(label.sv()));
     }
     map.insert_or_assign(TR_KEY_labels, std::move(list));
+    if (!tor->verified_topic().empty())
+    {
+        map.try_emplace(TR_KEY_topic_verified, tor->verified_topic());
+    }
 }
 
 tr_resume::fields_t load_labels(tr_variant::Map const& map, tr_torrent* tor)
@@ -171,6 +175,10 @@ tr_resume::fields_t load_labels(tr_variant::Map const& map, tr_torrent* tor)
     }
 
     tor->set_labels(labels);
+    if (auto const verified = map.value_if<std::string_view>(TR_KEY_topic_verified); verified)
+    {
+        tor->set_verified_topic(*verified);
+    }
     return tr_resume::Labels;
 }
 
@@ -1068,11 +1076,11 @@ fields_t load(tr_torrent* tor, tr_torrent::ResumeHelper& helper, fields_t fields
     return ret;
 }
 
-void save(tr_torrent* const tor, tr_torrent::ResumeHelper const& helper)
+bool save(tr_torrent* const tor, tr_torrent::ResumeHelper const& helper)
 {
     if (!tr_isTorrent(tor))
     {
-        return;
+        return false;
     }
 
     auto map = tr_variant::Map{ 50 }; // arbitrary "big enough" number
@@ -1120,7 +1128,9 @@ void save(tr_torrent* const tor, tr_torrent::ResumeHelper const& helper)
     if (!serde.to_file(out, tor->resume_file()))
     {
         tor->error().set_local_error(fmt::format("Unable to save resume file: {:s}", serde.error_.message()));
+        return false;
     }
+    return true;
 }
 
 } // namespace tr_resume

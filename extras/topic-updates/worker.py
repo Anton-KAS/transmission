@@ -771,6 +771,13 @@ class Monitor:
         bound = self.db.execute(
             "SELECT digest FROM binding WHERE label=?", (label,)
         ).fetchone()
+        # A re-subscription may now use a pending label after the inbox
+        # advanced. Reuse only an exact observation for this provider and ID.
+        if initial == "pending" and bound != (digest,):
+            bound = self.db.execute(
+                "SELECT digest FROM binding WHERE label GLOB ? AND digest=?",
+                (f"topic/{provider}/{topic}/*", digest),
+            ).fetchone()
         require(
             (bound or (initial,)) == (digest,),
             "waiting for a trusted observation of the installed hash",

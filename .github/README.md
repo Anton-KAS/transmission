@@ -27,11 +27,14 @@ The picker works with the standard daemon and RPC API. **Restricted mode only af
 
 Transmission 4.1.5 can recheck existing files when you add a newer torrent. This fork can also monitor a configured topic for new files, such as the next episode of a series, while the browser is closed.
 
-In **Add Torrents**, enter one configured topic URL or choose a torrent file. Select the managed folder and check **Download updates automatically**. The checkbox appears only when the daemon advertises topic support and is off by default. Remove the `topic/…` label to unsubscribe.
+In **Add Torrents**, enter one configured topic URL or choose a torrent file. Select the managed folder and check **Download updates automatically**. The checkbox appears only when the daemon advertises topic support and is off by default.
+
+Select one existing torrent and open **Inspector → Info**. Check **Download updates automatically** below **Labels** to subscribe, or clear it to unsubscribe. This preserves the torrent’s pause state and other labels. You do not need to add the torrent again. The torrent must be in the managed folder and its metadata must identify one configured topic. Updates wait until a trusted source confirms the installed hash.
 
 | Before | After |
 | --- | --- |
 | ![Add Torrents before topic subscriptions in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/784af4b32a8346163f198f42d260add5e162f30e/pr-9/before-light.png) | ![Add Torrents with Download updates automatically unchecked in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/784af4b32a8346163f198f42d260add5e162f30e/pr-9/after-light.png) |
+| ![Inspector before in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/a7bc1de5b82f91c700e64a6b69b5d67b21c82a78/pr-9/inspector-before-light.png) | ![Inspector after in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/a7bc1de5b82f91c700e64a6b69b5d67b21c82a78/pr-9/inspector-after-light.png) |
 
 The worker updates complete, actively seeding v1 directory torrents when existing paths and contents stay unchanged. Transmission downloads missing pieces into a private copy. The worker verifies the result before switching directories and keeps the previous version for recovery.
 

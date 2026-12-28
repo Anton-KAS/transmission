@@ -51,6 +51,6 @@ auto inline constexpr All = ~fields_t{ 0 };
 
 fields_t load(tr_torrent* tor, tr_torrent::ResumeHelper& helper, fields_t fields_to_load, tr_ctor const& ctor);
 
-void save(tr_torrent* tor, tr_torrent::ResumeHelper const& helper);
+bool save(tr_torrent* tor, tr_torrent::ResumeHelper const& helper);
 
 } // namespace tr_resume

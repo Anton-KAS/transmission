@@ -1791,17 +1791,17 @@ void tr_torrent::VerifyMediator::on_verify_done(bool const aborted)
 
 // ---
 
-void tr_torrent::save_resume_file()
+bool tr_torrent::save_resume_file()
 {
     // Resume files belong to the session that holds the config dir.
     if (!is_dirty() || !session->mayWriteConfigDir())
     {
-        return;
+        return !is_dirty();
     }
 
     set_dirty(false);
     auto helper = ResumeHelper{ *this };
-    tr_resume::save(this, helper);
+    return tr_resume::save(this, helper);
 }
 
 // --- Completeness

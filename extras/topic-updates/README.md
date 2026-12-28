@@ -46,9 +46,13 @@ through RPC.
    Enforce network isolation and VPN routing at the OS or container level.
    Peer bind addresses alone cannot enforce the HTTP or tracker route.
 4. In Add Torrents, select the managed destination, choose one topic URL or
-   file and check **Download updates automatically**. Start the torrent when
-   ready. A paused or incomplete subscription waits until it is actively
-   seeding. Remove the `topic/...` label to unsubscribe. Closing the browser
+   file and check **Download updates automatically**. For an existing torrent
+   in that directory, select it alone and use the same checkbox in
+   **Inspector → Info**. The daemon reads the saved metadata and keeps the
+   current pause state. Clear the checkbox to unsubscribe. A previously
+   verified binding can be reused for the same provider, topic and hash.
+5. Start the torrent when ready. A paused or incomplete subscription waits until it is actively
+   seeding. Closing the browser
    has no effect on polling. Inspect worker logs for held updates.
 
 ## Trusted sources

@@ -231,6 +231,9 @@ export class Torrent extends EventTarget {
   getStatus() {
     return this.fields.status;
   }
+  getTopicUpdates() {
+    return this.fields.topic_updates;
+  }
   getTotalSize() {
     return this.fields.total_size;
   }
