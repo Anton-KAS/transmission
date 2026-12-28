@@ -523,13 +523,13 @@ test('inspector toggles one saved torrent and restores its state on failure', as
   await checkbox.check();
   await page
     .locator('.inspector-info-page')
-    .getByText(`topic/alpha/42/${hash}`)
+    .getByText(/alpha\/42 · Awaiting monitor check/)
     .waitFor();
   assert.equal(await checkbox.isChecked(), true);
   await checkbox.uncheck();
   await page
     .locator('.inspector-info-page')
-    .getByText(`topic/alpha/42/${hash}`)
+    .getByText(/alpha\/42 · Awaiting monitor check/)
     .waitFor({ state: 'hidden' });
   assert.equal(await checkbox.isChecked(), false);
   state.rejectTopic = true;
@@ -607,3 +607,25 @@ for (const cancel of [true, false]) {
     }
   });
 }
+
+test('worker status replaces the pending key in rows and inspector', async (t) => {
+  const { page, state } = await fixture(t, '../build/web-folders', true);
+  Object.assign(state.torrent, {
+    labels: ['family', 'topic/alpha/42/pending'],
+    topic_status: 'confirmed',
+    topic_updates: true,
+  });
+  await page.reload();
+  const row = page.locator('#torrent-list li').first();
+  await row.getByText('alpha/42 · Subscription confirmed').waitFor();
+  await row.getByText('family').waitFor();
+  await row.click();
+  await page.locator('#toolbar-inspector').click();
+  const info = page.locator('.inspector-info-page');
+  await info.getByText(/Subscription confirmed/).waitFor();
+  assert.equal(await page.getByText(/topic\/alpha\/42\/pending/).count(), 0);
+  state.torrent.topic_status = 'waiting';
+  await page.clock.fastForward(35_000);
+  await info.getByText(/Awaiting confirmation/).waitFor();
+  await row.getByText(/Awaiting confirmation/).waitFor();
+});

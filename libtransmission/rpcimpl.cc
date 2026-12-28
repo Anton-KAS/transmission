@@ -775,6 +775,7 @@ bool follows_topic(tr_torrent const& tor)
     case TR_KEY_source:
     case TR_KEY_start_date:
     case TR_KEY_status:
+    case TR_KEY_topic_status:
     case TR_KEY_topic_updates:
     case TR_KEY_topic_verified:
     case TR_KEY_torrent_file:
@@ -940,6 +941,29 @@ bool follows_topic(tr_torrent const& tor)
         return st.startDate;
     case TR_KEY_status:
         return st.activity;
+    case TR_KEY_topic_status:
+        {
+            if (!follows_topic(tor))
+            {
+                return ""sv;
+            }
+            // Display only. Never use the worker snapshot as authorization.
+            auto const path = tr_pathbuf{ tor.session->configDir(), "/topic-status/"sv, tor.info_hash_string().sv() };
+            auto const record = libtransmission::read_topic_file(path.sv(), 512);
+            auto rest = std::string_view{ record };
+            auto const expires = tr_strv_sep(&rest, '\n');
+            auto const label = tr_strv_sep(&rest, '\n');
+            if (tr_num_parse<int64_t>(expires).value_or(0) > tr_time() && libtransmission::is_topic_label(label) &&
+                std::any_of(
+                    tor.labels().begin(),
+                    tor.labels().end(),
+                    [label](auto const& item) { return item.sv() == label; }) &&
+                (rest == "confirmed"sv || rest == "waiting"sv || rest == "held"sv))
+            {
+                return std::string{ rest };
+            }
+            return "unknown"sv;
+        }
     case TR_KEY_topic_updates:
         return follows_topic(tor);
     case TR_KEY_topic_verified:

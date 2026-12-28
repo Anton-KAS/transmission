@@ -871,6 +871,7 @@ export class Transmission extends EventTarget {
           'id',
           ...Torrent.Fields.Metadata,
           ...Torrent.Fields.Stats,
+          'topic_status',
         ];
         this.updateTorrents(needinfo, more_fields);
         this.refilterSoon();
@@ -905,10 +906,32 @@ TODO: fix this when notifications get fixed
   refreshTorrents() {
     const fields = ['id', ...Torrent.Fields.Stats];
     this.updateTorrents('recently_active', fields);
+    // Worker snapshots change independently of torrent activity.
+    if (
+      this.session_properties?.topic_updates &&
+      Date.now() >= (this.nextTopicRefresh ?? 0)
+    ) {
+      this.nextTopicRefresh = Date.now() + 30_000;
+      const subscriptions = this._getAllTorrents().filter((torrent) =>
+        torrent.fields.labels?.some((label) => label.startsWith('topic/')),
+      );
+      if (subscriptions.length > 0) {
+        this.updateTorrents(Transmission._getTorrentIds(subscriptions), [
+          'id',
+          'labels',
+          'topic_status',
+        ]);
+      }
+    }
   }
 
   _initializeTorrents() {
-    const fields = ['id', ...Torrent.Fields.Metadata, ...Torrent.Fields.Stats];
+    const fields = [
+      'id',
+      ...Torrent.Fields.Metadata,
+      ...Torrent.Fields.Stats,
+      'topic_status',
+    ];
     this.updateTorrents(null, fields);
   }
 

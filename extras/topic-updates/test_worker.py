@@ -1116,17 +1116,35 @@ class TestWorker(unittest.TestCase):
         )["torrent_added"]["hash_string"]
         row = self.rpc.wait(self.old, 10)
         self.assertTrue(row["labels"][0].endswith("/pending"))
+
+        def status():
+            return self.rpc("torrent_get", fields=["topic_status"])["torrents"][0][
+                "topic_status"
+            ]
+
+        self.assertEqual(status(), "unknown")
         self.publish(NEW)
         self.monitor.poll()
         self.assertIsNone(
             self.monitor.db.execute("SELECT digest FROM binding").fetchone()
         )
+        self.assertEqual(status(), "waiting")
         self.publish(OLD)
         self.monitor.poll()
         self.assertEqual(
             self.monitor.db.execute("SELECT digest FROM binding").fetchone(),
             (self.old,),
         )
+
+        self.assertEqual(status(), "confirmed")
+        self.assertEqual(self.rpc.get(self.old)["labels"], row["labels"])
+        self.monitor.publish_status(self.old, row["labels"][0], True)
+        self.assertEqual(status(), "held")
+        path = self.config / "topic-status" / self.old
+        path.write_text(path.read_text().replace("/42/", "/43/"))
+        self.assertEqual(status(), "unknown")
+        path.write_text("1\n" + row["labels"][0] + "\nconfirmed")
+        self.assertEqual(status(), "unknown")
 
     def test_wrong_destination(self):
         with self.assertRaises(worker.Hold):

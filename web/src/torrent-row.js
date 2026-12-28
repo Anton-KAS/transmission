@@ -16,7 +16,7 @@ const TorrentRendererHelper = {
     return `ETA: ${Formatter.timeInterval(eta, 1)}`;
   },
   formatLabels: (t, label) => {
-    const labels = t.getLabels();
+    const labels = t.getDisplayLabels();
     label.innerHTML = '';
     for (const label_ of labels) {
       const s = document.createElement('span');

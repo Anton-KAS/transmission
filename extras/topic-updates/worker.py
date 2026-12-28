@@ -1867,6 +1867,21 @@ class Monitor:
                     continue
             self.db.execute("DELETE FROM backups WHERE path=?", (folder,))
 
+    def publish_status(self, digest, label, held):
+        # The label is a stable binding key, not a live status indicator.
+        if not self.bound(label, digest):
+            status = "waiting"
+        else:
+            status = "held" if held else "confirmed"
+        expires = int(time.time()) + 2 * self.settings["poll_seconds"]
+        try:
+            publish(
+                self.config / "topic-status" / digest,
+                f"{expires}\n{label}\n{status}".encode(),
+            )
+        except OSError:
+            logger.warning("Cannot publish subscription status for %s", label)
+
     def poll(self):
         safe_session(self.rpc, self.config)
         self.recover()
@@ -1875,6 +1890,11 @@ class Monitor:
         self.sources.requests()
         rows = self.rpc("torrent_get", fields=["labels", "hash_string"])["torrents"]
         self.sources.index_installed(rows)
+        installed = {row["hash_string"] for row in rows if row["labels"]}
+        for path in (self.config / "topic-status").glob("*"):
+            if path.name not in installed and re.fullmatch("[0-9a-f]{40}", path.name):
+                with contextlib.suppress(OSError):
+                    path.unlink()
         for row in rows:
             labels = [
                 x
@@ -1890,7 +1910,9 @@ class Monitor:
                 current = self.rpc.get(row["hash_string"])
                 if current and current["labels"] == row["labels"]:
                     self.update(current, labels[0])
+                    self.publish_status(row["hash_string"], labels[0], False)
             except SOURCE_ERRORS as error:
+                self.publish_status(row["hash_string"], labels[0], True)
                 logger.warning(
                     "%s held (%s)",
                     labels[0],

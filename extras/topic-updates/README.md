@@ -192,6 +192,19 @@ transaction, expire backups and replace torrents. Use it only with the
 continuous worker stopped. URL requests submitted after it exits must
 wait for the next run.
 
+## Subscription status
+
+The transfer list and Inspector show the provider, topic number and latest worker result. The checkbox controls enrollment independently.
+
+| Display | RPC `torrent_get` field `topic_status` | Meaning |
+| --- | --- | --- |
+| Awaiting monitor check | `unknown` | No matching report, or the last check expired after two polling intervals. |
+| Awaiting confirmation | `waiting` | The worker has no trusted binding for this hash. |
+| Subscription confirmed | `confirmed` | The installed hash is bound to this topic. This does not guarantee a new revision or reachable peers. |
+| Update deferred | `held` | The binding exists but the check encountered a problem. See the worker log. |
+
+Unsubscribed torrents return an empty string. The worker atomically publishes a short-lived report under `topic-status/<hash>` in the daemon configuration directory. These reports never authorize updates. The raw label ending in `/pending` remains a stable key in RPC and the label editor. Do not edit it to confirm a subscription.
+
 ## Trusted sources
 
 A trusted publisher can atomically replace

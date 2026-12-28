@@ -31,6 +31,8 @@ In **Add Torrents**, enter one configured topic URL or choose a torrent file. Se
 
 Select one existing torrent and open **Inspector → Info**. Check **Download updates automatically** below **Labels** to subscribe, or clear it to unsubscribe. This preserves the torrent’s pause state and other labels. You do not need to add the torrent again. The torrent must be in the managed folder. Equivalent bind mount paths work. For a missing URL the worker looks up the exact installed hash in [Atom history or an optional local XML snapshot](../extras/topic-updates/README.md#link-an-existing-torrent). If the lookup fails, paste the exact topic URL and select **Link and subscribe**. A manual link explicitly confirms which release you chose. A fresh revision is still required.
 
+The transfer list and Inspector show the [latest subscription check](../extras/topic-updates/README.md#subscription-status). **Subscription confirmed** means the worker recognizes the installed version. Downloads still depend on a compatible update and available peers.
+
 | Before | After |
 | --- | --- |
 | ![Add Torrents before topic subscriptions in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/784af4b32a8346163f198f42d260add5e162f30e/pr-9/before-light.png) | ![Add Torrents with Download updates automatically unchecked in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/784af4b32a8346163f198f42d260add5e162f30e/pr-9/after-light.png) |

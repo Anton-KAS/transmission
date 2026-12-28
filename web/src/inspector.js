@@ -261,7 +261,7 @@ export class Inspector extends EventTarget {
         controller.session_properties.topic_updates === true &&
         ids.length === 1
       ) {
-        fields.push('topic_updates');
+        fields.push('topic_updates', 'topic_status');
       }
       if (Inspector._needsExtraInfo(torrents)) {
         fields.push(...Torrent.Fields.InfoExtra);
@@ -347,12 +347,11 @@ export class Inspector extends EventTarget {
             result.topic_updates === enabled &&
             Array.isArray(result.labels)
           ) {
-            torrent.refresh({ labels: result.labels, topic_updates: enabled });
-            if (result.status === 'pending') {
-              showMessage(
-                'Updates require confirmation of this torrent’s hash from the trusted source.',
-              );
-            }
+            torrent.refresh({
+              labels: result.labels,
+              topic_status: result.status === 'pending' ? 'waiting' : 'unknown',
+              topic_updates: enabled,
+            });
           } else {
             const message = response && getErrorMessage(response);
             if (
@@ -638,7 +637,8 @@ export class Inspector extends EventTarget {
     }
 
     // labels
-    string = torrents.length === 0 ? none : torrents[0].getLabels().join(', ');
+    string =
+      torrents.length === 0 ? none : torrents[0].getDisplayLabels().join(', ');
     setTextContent(e.info.labels, string);
 
     // origin
