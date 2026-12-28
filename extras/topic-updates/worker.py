@@ -7,6 +7,7 @@ import base64
 import contextlib
 import ctypes
 import fcntl
+import hashlib
 import http.client
 import json
 import logging
@@ -503,6 +504,19 @@ class Monitor:
             "CREATE TABLE IF NOT EXISTS binding (label TEXT PRIMARY KEY, digest TEXT)"
         )
 
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS held (path TEXT PRIMARY KEY, directory_id TEXT)"
+        )
+
+    def backup_count(self):
+        # Unpublished staging left for manual inspection is not a backup.
+        held = dict(self.db.execute("SELECT path,directory_id FROM held"))
+        return sum(
+            1
+            for path in self.root.glob(".topic-*")
+            if str(path) not in held or json.dumps(identity(path)) != held[str(path)]
+        )
+
     def close(self):
         self.db.close()
         self.owner.close()
@@ -512,18 +526,26 @@ class Monitor:
             "INSERT OR REPLACE INTO journal VALUES (1, ?, ?)", (phase, json.dumps(job))
         )
 
+    @staticmethod
+    def lock_value(job):
+        # A reservation excludes RPC writes but matches neither torrent at
+        # startup. Until preflight succeeds the daemon owns the pause state.
+        return job["key"] + (
+            "-" * 80 if job.get("reserving") else job["old"] + job["new"]
+        )
+
     def fence(self, job):
         self.rpc.key = job["key"]
-        if not self.lock.exists():
+        expected = self.lock_value(job)
+        if not self.lock.exists() or (
+            job.get("promoting") and self.lock.read_text() == job["key"] + "-" * 80
+        ):
             tmp = self.lock.with_suffix(".tmp")
-            tmp.write_text(job["key"] + job["old"] + job["new"])
+            tmp.write_text(expected)
             sync(tmp)
             os.replace(tmp, self.lock)
             sync(self.config)
-        require(
-            self.lock.read_text() == job["key"] + job["old"] + job["new"],
-            "unexpected publication lock",
-        )
+        require(self.lock.read_text() == expected, "unexpected publication lock")
         safe_session(self.rpc, self.config)
 
     def finish(self, job, phase):
@@ -534,7 +556,7 @@ class Monitor:
             self.discard_rollback(job)
         if self.lock.exists():
             require(
-                self.lock.read_text() == job["key"] + job["old"] + job["new"],
+                self.lock.read_text() == self.lock_value(job),
                 "unexpected publication lock",
             )
             self.lock.unlink()
@@ -607,6 +629,9 @@ class Monitor:
             return
         phase, raw = saved
         job = json.loads(raw)
+        if phase == "held":
+            self.finish(job, phase)
+            return
         if phase in ("staging", "preparing", "discarded"):
             # A stale phase after storage failure must never delete the old
             # tree. Fail closed even if the private parent still matches.
@@ -619,11 +644,32 @@ class Monitor:
                     "unrecognized staging directory",
                 )
                 visible = Path(job["visible"])
-                require(
-                    visible.parent == self.root
-                    and identity(visible) == job.get("original_id"),
-                    "original no longer published",
-                )
+                require(visible.parent == self.root, "unexpected original directory")
+                if not visible.exists() or identity(visible) != job.get("original_id"):
+                    # Before promotion, a move or removal can invalidate the
+                    # snapshot. Never remove an ambiguous tree or clear a
+                    # publication fence on the strength of a stale journal.
+                    require(
+                        (phase == "staging" and not self.lock.exists())
+                        or (
+                            phase == "preparing"
+                            and job.get("reserving")
+                            and (
+                                not self.lock.exists()
+                                or self.lock.read_text() == self.lock_value(job)
+                            )
+                        ),
+                        "original no longer published",
+                    )
+                    logger.warning(
+                        "Original moved, retaining %s for inspection", folder.name
+                    )
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO held VALUES (?,?)",
+                        (str(folder), json.dumps(job["folder_id"])),
+                    )
+                    self.finish(job, "held")
+                    return
                 if "identities" in job and Path(job["private"]).exists():
                     require(
                         identity(Path(job["private"])) == job["identities"][1],
@@ -632,16 +678,6 @@ class Monitor:
                 with (folder / ".owner").open("a") as owner:
                     fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     shutil.rmtree(folder)
-            if phase == "preparing" and self.lock.exists() and self.rpc.key is None:
-                self.fence(job)
-                previous = self.rpc.get(job["old"])
-                if (
-                    previous
-                    and previous["status"] == 0
-                    and previous["labels"] == job["options"]["labels"]
-                ):
-                    self.guard(previous, job["old"])
-                    self.resume(job["old"])
             self.finish(job, "discarded")
             return
         if phase in ("complete", "rolled-back"):
@@ -650,6 +686,8 @@ class Monitor:
                 self.resume(job["new"] if phase == "complete" else job["old"])
             self.finish(job, phase)
             return
+        if phase == "adding":
+            require(self.lock.exists(), "missing publication lock during add")
         self.fence(job)
         old, new = job["old"], job["new"]
         visible, private = Path(job["visible"]), Path(job["private"])
@@ -669,12 +707,30 @@ class Monitor:
         # Before the durable decision the old torrent is never detached.
         self.guard(self.rpc.get(old), old)
         if candidate := self.rpc.get(new):
-            self.guard(candidate, new)
             require(pair == original[::-1], "unexpected candidate")
-            require(
-                candidate["labels"] == job["options"]["labels"],
-                "candidate ownership changed",
-            )
+            if phase == "adding" and not candidate["labels"]:
+                # A crash can persist .torrent before the first .resume. The
+                # fenced add was exclusive. Require the exact stored payload.
+                require(
+                    candidate["hash_string"] == new
+                    and candidate["status"] == 0
+                    and Path(candidate["download_dir"]).resolve()
+                    in (
+                        self.root,
+                        Path(self.rpc("session_get")["download_dir"]).resolve(),
+                    )
+                    and hashlib.sha256(
+                        encoded(Path(candidate["torrent_file"])).encode()
+                    ).hexdigest()
+                    == job["metadata_digest"],
+                    "unrecognized incomplete add",
+                )
+            else:
+                self.guard(candidate, new)
+                require(
+                    candidate["labels"] == job["options"]["labels"],
+                    "candidate ownership changed",
+                )
             self.rpc("torrent_stop", ids=[new])
             self.detach(new)
         if pair != original:
@@ -795,7 +851,7 @@ class Monitor:
             return
         self.preflight(row, new)
         require(
-            sum(1 for _ in self.root.glob(".topic-*")) < self.settings["max_backups"],
+            self.backup_count() < self.settings["max_backups"],
             "backup limit reached",
         )
         visible = self.root / row["name"]
@@ -839,6 +895,7 @@ class Monitor:
                 private=str(private), identities=[old_identity, identity(private)]
             )
             staged = inspect(private, layout)
+            job["reserving"] = True
             self.checkpoint("preparing", job)
             self.fence(job)
             self.preflight(row, new)
@@ -848,7 +905,11 @@ class Monitor:
                 and inspect(visible, paths(row)) == snapshot,
                 "source or original changed",
             )
+            del job["reserving"]
+            job["promoting"] = True
             self.checkpoint("prepared", job)
+            self.fence(job)
+            del job["promoting"]
             self.rpc("torrent_stop", ids=[digest])
             self.rpc.wait(digest, self.settings["timeout_seconds"])
             require(
@@ -863,6 +924,8 @@ class Monitor:
                 "staging or source changed during stop",
             )
             exchange(visible, private)
+            job["metadata_digest"] = hashlib.sha256(meta.encode()).hexdigest()
+            self.checkpoint("adding", job)
             self.rpc.add(meta, self.root, new, row["labels"])
             self.rpc.wait(new, self.settings["timeout_seconds"])
             current = self.verify(new)

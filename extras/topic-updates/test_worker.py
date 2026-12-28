@@ -470,6 +470,184 @@ class TestWorker(unittest.TestCase):
         self.monitor.recover()
         self.monitor.recover()
 
+    def test_kill_during_candidate_add(self):
+        self.subscribe()
+        self.publish(NEW)
+        orig = self.rpc.add
+
+        def kill(*a):
+            orig(*a)
+            self.proc.kill()
+            self.proc.wait()
+            raise Interrupted
+
+        with (
+            patch.object(self.rpc, "add", side_effect=kill),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.stop()
+        self.start()
+        self.monitor.recover()
+        self.monitor.recover()
+        self.rpc("torrent_stop", ids=[self.old])
+        self.assert_version(OLD)
+
+    def test_interrupt_reservation_promotion(self):
+        self.subscribe()
+        self.publish(NEW)
+        fence = self.monitor.fence
+
+        def interrupt(job):
+            if job.get("promoting"):
+                raise Interrupted
+            fence(job)
+
+        with (
+            patch.object(self.monitor, "fence", side_effect=interrupt),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.restart()
+        self.assert_version(OLD)
+
+    def test_unrecognized_add_keeps_both_trees(self):
+        self.subscribe()
+        self.publish(NEW)
+        add = self.rpc.add
+
+        def interrupt(*args):
+            add(*args)
+            raise Interrupted
+
+        with (
+            patch.object(self.rpc, "add", side_effect=interrupt),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        get = self.rpc.get
+
+        def unrecognized(digest):
+            row = get(digest)
+            if digest != self.old:
+                row.update(
+                    labels=[], status=0, torrent_file=get(self.old)["torrent_file"]
+                )
+            return row
+
+        with (
+            patch.object(self.rpc, "get", side_effect=unrecognized),
+            self.assertRaisesRegex(worker.Hold, "unrecognized incomplete add"),
+        ):
+            self.monitor.recover()
+        self.assertTrue(self.monitor.lock.exists())
+        (backup,) = self.dest.glob(".topic-*/season")
+        self.assertEqual(worker.identity(backup), self.original)
+        self.assertTrue((self.live / "three").exists())
+        self.monitor.recover()
+        self.assert_version(OLD)
+
+    def test_move_during_staging(self):
+        self.check_move("stage")
+
+    def test_move_before_reservation(self):
+        self.check_move("fence")
+
+    def check_move(self, step):
+        self.subscribe()
+        self.publish(NEW)
+
+        self.monitor.settings["max_backups"] = 1
+        fence = self.monitor.fence
+
+        def move(*args):
+            self.rpc(
+                "torrent_set_location",
+                ids=[self.old],
+                location=str(self.dest / "other"),
+                move=True,
+            )
+            for _ in range(50):
+                if not self.live.exists():
+                    break
+                time.sleep(0.1)
+            self.assertFalse(self.live.exists())
+            if step == "fence":
+                return fence(*args)
+            raise worker.Hold("cancel")
+
+        with patch.object(
+            worker if step == "stage" else self.monitor, step, side_effect=move
+        ):
+            self.monitor.poll()
+        self.assertFalse(self.monitor.lock.exists())
+        self.assertEqual(self.monitor.backup_count(), 0)
+        moved = self.dest / "other" / "season"
+        self.assertEqual({x.name: x.read_bytes() for x in moved.iterdir()}, OLD)
+        for _ in range(2):
+            self.monitor.poll()
+        self.assertEqual(
+            self.monitor.db.execute("select phase from journal").fetchall(), []
+        )
+
+    def test_daemon_restart_during_preparation(self):
+        self.subscribe()
+        self.publish(NEW)
+        orig = self.monitor.fence
+
+        def crash(job):
+            orig(job)
+            self.proc.kill()
+            self.proc.wait()
+            raise Interrupted
+
+        with (
+            patch.object(self.monitor, "fence", side_effect=crash),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+
+        self.proc = subprocess.Popen(
+            self.proc.args, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL
+        )
+        for _ in range(100):
+            try:
+                worker.safe_session(self.rpc, self.config)
+                break
+            except ConnectionRefusedError:
+                time.sleep(0.05)
+        self.monitor.recover()
+        for _ in range(50):
+            if self.rpc.get(self.old)["status"] == 6:
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.rpc.get(self.old)["status"], 6)
+        self.assert_version(OLD)
+
+    def test_pause_before_reservation(self):
+        self.subscribe()
+        self.publish(NEW)
+        orig = self.monitor.fence
+
+        def pause(job):
+            self.rpc("torrent_stop", ids=[self.old])
+            self.rpc.wait(self.old, 10)
+            orig(job)
+            raise Interrupted
+
+        with (
+            patch.object(self.monitor, "fence", side_effect=pause),
+            self.assertRaises(Interrupted),
+        ):
+            self.monitor.poll()
+        self.assertEqual(self.rpc.get(self.old)["status"], 0)
+        self.monitor.close()
+        self.monitor = worker.Monitor(self.config)
+        self.rpc = self.monitor.rpc
+        self.monitor.recover()
+        self.assertEqual(self.rpc.get(self.old)["status"], 0)
+        self.assert_version(OLD)
+
     def test_interrupted_exchange(self):
         self.subscribe()
         self.publish(NEW)

@@ -690,6 +690,14 @@ void tr_torrent::start_in_session_thread()
     bytes_corrupt_.start_new_session();
     set_dirty();
 
+    // A worker reservation leaves startup to the native resume state. Persist
+    // a subscribed torrent's start before the next periodic checkpoint.
+    if (session->topic_rules().enabled() &&
+        std::any_of(labels().begin(), labels().end(), [](auto label) { return libtransmission::is_topic_label(label.sv()); }))
+    {
+        save_resume_file();
+    }
+
     session->announcer_->startTorrent(this);
     lpdAnnounceAt = now;
     started_.emit(this);

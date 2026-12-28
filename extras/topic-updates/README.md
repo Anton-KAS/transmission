@@ -110,11 +110,20 @@ no assurance of provenance. The source proxy covers metadata only.
   Replacing a torrent changes its ID and resets lifetime statistics.
 - Restart the same worker and daemon to recover. Before the verified decision
   the worker restores the original. Afterwards it finishes the update. The
-  daemon holds the two hashes paused during startup while a fence exists.
+  worker first reserves RPC writes while the daemon retains control of the
+  pause state. Only after a second eligibility check does the lock identify
+  the two hashes to pause on startup. If a crash leaves a new torrent without
+  resume labels, rollback checks the journal, lock, directory identities and
+  exact stored metainfo before detaching it without deleting local files.
   If ownership or identity is unclear, stop both services and preserve the
   configuration, journal, fence and both directories for investigation.
   Never remove the fence to force progress. A blocked recovery can keep
   session writes unavailable. Power-loss behavior has not been validated.
+- Moving or removing the original before publication cancels the update.
+  The worker leaves ambiguous staging directories in place, logs their names
+  and records them in the SQLite `held` table. They consume disk space until
+  manually inspected and removed. They do not count toward `max_backups` or
+  expire automatically. Other subscriptions continue polling.
 - Successful backups remain under `.topic-*/` in the managed directory.
   The default retention of zero disables automatic deletion. A positive
   `retention_seconds` explicitly permits deleting unchanged recorded backups
