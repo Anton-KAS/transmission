@@ -1,10 +1,12 @@
 # Transmission KAS
 
-This fork adds an optional **download folder picker** to the [Transmission 4.1.5](https://github.com/transmission/transmission/releases/tag/4.1.5) Web UI. Use it with the official daemon to share a list of destinations across browsers and devices.
+This fork builds on [Transmission 4.1.5](https://github.com/transmission/transmission/releases/tag/4.1.5). The optional **download folder picker** works with the official daemon. Experimental **topic subscriptions** require this fork’s daemon and a separate worker.
 
 **Looking for a download?** Use the [official Transmission releases](https://github.com/transmission/transmission/releases) for the standard client. Check [fork releases](https://github.com/Anton-KAS/transmission/releases) for custom builds.
 
 ## What differs from Transmission 4.1.5
+
+### Download folder picker
 
 | Task | Official Web UI | KAS folder build |
 | --- | --- | --- |
@@ -19,9 +21,23 @@ This fork adds an optional **download folder picker** to the [Transmission 4.1.5
 
 [Dark theme, mobile and Set Torrent Location screenshots](https://github.com/Anton-KAS/transmission/pull/5)
 
-The daemon, native apps and RPC API are unchanged. **Restricted mode only affects this Web UI.** Other RPC clients can still specify any path the daemon accepts. Existing torrents keep their current locations.
+The folder picker requires no daemon or RPC changes. **Restricted mode only affects this Web UI.** Other RPC clients can still specify any path the daemon accepts. Existing torrents keep their current locations.
 
-## Try the Web UI locally
+### Topic subscriptions (experimental)
+
+Transmission 4.1.5 can recheck existing files when you add a newer torrent. This fork can also monitor a configured topic for new files, such as the next episode of a series, while the browser is closed.
+
+In **Add Torrents**, enter one configured topic URL or choose a torrent file. Select the managed folder and check **Download updates automatically**. The checkbox appears only when the daemon advertises topic support and is off by default. Remove the `topic/…` label to unsubscribe.
+
+| Before | After |
+| --- | --- |
+| ![Add Torrents before topic subscriptions in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/784af4b32a8346163f198f42d260add5e162f30e/pr-9/before-light.png) | ![Add Torrents with Download updates automatically unchecked in light mode](https://raw.githubusercontent.com/Anton-KAS/transmission/784af4b32a8346163f198f42d260add5e162f30e/pr-9/after-light.png) |
+
+The worker updates complete, actively seeding v1 directory torrents when existing paths and contents stay unchanged. Transmission downloads missing pieces into a private copy. The worker verifies the result before switching directories and keeps the previous version for recovery.
+
+[Setup, trusted sources and recovery](../extras/topic-updates/README.md) · [Light and dark screenshots](https://github.com/Anton-KAS/transmission/pull/9)
+
+## Try the folder picker locally
 
 Install Git, Node.js, npm and the Transmission 4.1.5 daemon. On macOS or Linux, start a local test instance with a temporary configuration directory.
 
