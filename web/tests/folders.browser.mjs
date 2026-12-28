@@ -114,6 +114,20 @@ async function fixture(t, root = '../build/web-folders') {
   return { button, choose, confirm, open, options, page, state };
 }
 
+async function confirmRetry({ confirm, page, state }, method) {
+  state.afterConflict = config;
+  const retry = page.waitForRequest(
+    (request) =>
+      request.headers()['x-transmission-session-id'] === 'new' &&
+      request.postDataJSON().method === method,
+  );
+  await confirm.click();
+  const request = await retry;
+  await page.locator('dialog').waitFor({ state: 'detached' });
+  assert.equal(state.calls.length, 2);
+  assert.deepEqual(request.postDataJSON().params, state.calls[0].params);
+}
+
 test('keyboard selection submits only on confirmation and survives a session retry', async (t) => {
   const { button, confirm, page, state } = await fixture(t);
   await page.goto(`${url}?addtorrent=${hash}`);
@@ -124,15 +138,7 @@ test('keyboard selection submits only on confirmation and survives a session ret
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   assert.equal(state.calls.length, 0);
-  state.afterConflict = config;
-  const retry = page.waitForRequest(
-    (request) =>
-      request.headers()['x-transmission-session-id'] === 'new' &&
-      request.postDataJSON().method === 'torrent_add',
-  );
-  await confirm.click();
-  const request = await retry;
-  assert.deepEqual(request.postDataJSON().params, state.calls[0].params);
+  await confirmRetry({ confirm, page, state }, 'torrent_add');
   assert.equal(state.calls[0].params.download_dir, path);
   assert.equal(state.calls[0].params.filename, magnet);
 });
@@ -267,11 +273,28 @@ test('regular build submits without requesting an external configuration', async
   const { confirm, open, page, state } = await fixture(t, 'public_html');
   await open();
   await page.locator('input[type=url]').fill(link);
-  await confirm.click();
-  await page.locator('dialog').waitFor({ state: 'detached' });
+  await confirmRetry({ confirm, page, state }, 'torrent_add');
   assert.equal(state.calls[0].params.download_dir, '/default');
   assert.equal(state.reads, 0);
 });
+
+for (const standard of [true, false]) {
+  test(`Move preserves the destination after 409 (${standard ? 'standard' : 'folders'})`, async (t) => {
+    const ui = standard ? await fixture(t, 'public_html') : await fixture(t);
+    const { page, state } = ui;
+    await page.locator('#torrent-list li').first().click();
+    await page.keyboard.press('l');
+    const destination = standard ? '/new location' : path;
+    await (standard
+      ? page.locator('#torrent-path').fill(destination)
+      : ui.choose());
+    await confirmRetry(ui, 'torrent_set_location');
+    assert.equal(state.calls[0].params.location, destination);
+    if (standard) {
+      assert.equal(state.reads, 0);
+    }
+  });
+}
 
 for (const method of ['torrent_add', 'torrent_set_location']) {
   test(`${method} never retries a revoked path after a session change`, async (t) => {

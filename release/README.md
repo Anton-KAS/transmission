@@ -67,36 +67,54 @@ Environment=TRANSMISSION_WEB_HOME=/opt/transmission/web
 Run `systemctl daemon-reload` and restart the service. Remove just this override
 and repeat to return to the regular UI.
 
-## Local acceptance tests
+## Required CI and local acceptance tests
 
-Use one **disposable offline VM per scenario** with systemd, only loopback,
-no Transmission state and the runtime dependencies preinstalled. Include
-curl, iproute2, Python 3 and the usual Ubuntu base tools. Supply the output
-directory and a directory with the three matching, verified Transmission PPA
-4.1.5-0ppa1~noble1 packages in their original filenames.
+`kas-pr.yml` checks the proposed merge into `release/custom`. Only Markdown
+under `docs/` other than the installed `rpc-spec.md` takes the fast path.
+Changes to generated Web assets fail the check. The stable status is
+**KAS CI**. Before requiring it alongside **Linked issue**, verify its
+actual name and source on GitHub Actions with successful, failing, cancelled,
+fork and documentation PRs. Review workflow changes before merging.
+
+`kas-suite.yml` always runs the full suite on its input commit. Release
+automation must call it with the approved full SHA, require success and
+match the returned `sha`. Download `artifact-id` from that run, verify the
+SHA256 of `SHA256SUMS` against `checksums`, then verify the files before
+signing. Never publish PR artifacts. The upload exists even when a later
+test fails. Only the successful suite supplies the promotion record.
+
+The package build runs CTest, including the native libraries, command-line
+utilities and KAS checks. To run the remaining checks on Ubuntu with Docker
+and Node 22, start at the repository root with a verified build.
 
 ```sh
-sudo DISPOSABLE_VM=yes ./release/test-noble.sh fresh /path/to/output /path/to/ppa
+out="build/packages/$(git rev-parse HEAD)"
+(cd web && npm ci && npm run lint && node --test tests/*.test.mjs)
+./release/ci/browser.sh "$out"
+./release/ci/vm.sh "$out"
 ```
 
-Repeat with active, stopped, disabled and disabled-active on separate clean
-snapshots. Tests change service configuration and use synthetic credentials.
-To exercise both packaged UIs with mock RPC and synthetic destinations,
-prepare Node 22, Playwright 1.61.1 and its Chromium in a scratch directory,
-then run from the source root on Linux with dpkg-deb available.
+The browser script installs Chromium and its system dependencies on the
+test runner and exercises both packaged UIs with mock RPC. The VM runner
+creates one Noble amd64 disk and boots a fresh offline QEMU snapshot per
+scenario with systemd. To run a subset, append scenario names after the
+directory. `fresh` checks installation and the standalone archive.
+`active`, `stopped`, `disabled` and `disabled-active` migrate from the
+Transmission PPA. Set `PPA_URL` to an archived mirror if necessary.
+The three hashes in `ci/ppa.sha256` apply to either source. Set `VM_IMAGE`
+to reuse an image built from `release/ci/Dockerfile`.
 
-```sh
-out=$PWD/build/packages/$(git rev-parse HEAD)
-work=$(mktemp -d)
-npm install --prefix "$work" playwright@1.61.1
-"$work/node_modules/.bin/playwright" install chromium
-cp web/tests/folders.browser.mjs "$work/"
-dpkg-deb -x "$out"/transmission-common_*.deb "$work"
-mkdir -p "$work/build/web-folders" "$work/web"
-tar -xf "$out"/transmission-web-*.tar.gz -C "$work/build/web-folders"
-ln -s "$work/usr/share/transmission/public_html" "$work/web/public_html"
-(cd "$work/web" && node --test ../folders.browser.mjs)
-```
+`upgrade` checks KAS package replacement and active service restart. Until
+a lower KAS release exists, the runner repacks the candidate with a lower
+`~ci1` version and matching dependencies inside the temporary container.
+This tests package scripts with identical binaries. When preparing the next
+release, commit `release/ci/previous.sha256` with a first line of
+`# https://.../releases/download/<tag>` and the three verified package
+checksum lines from the previous signed release. The fixture must be strictly
+older. A missing download or invalid pin fails the run.
+
+`test-noble.sh` modifies system configuration. Run it only through the
+disposable guest harness. All data and credentials are synthetic.
 
 ## Source and packaging provenance
 
