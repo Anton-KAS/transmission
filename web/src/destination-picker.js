@@ -5,6 +5,7 @@
 import {
   loadFolders,
   shortenPath,
+  UnavailableError,
   useDownloadFolders,
 } from './download-folders.js';
 import { Formatter } from './formatter.js';
@@ -71,6 +72,7 @@ export class DestinationPicker {
   list = element('div', 'destination-list popup');
   preview = element('span', 'destination-preview');
   arrow = icon.speedDown();
+  loading = false;
   request = 0;
   spaceRequest = 0;
 
@@ -148,8 +150,10 @@ export class DestinationPicker {
     this.status.textContent = 'Loading download folders…';
     this.refresh();
     this.interval = setInterval(() => {
-      if (!workarea.inert && !this.failed && this.config && !document.hidden) {
-        this.refresh();
+      // A newer request would discard a slow response that is still on its way.
+      const ready = this.failed ? this.unavailable : this.config;
+      if (!workarea.inert && !this.loading && ready && !document.hidden) {
+        this.refresh(true);
       }
     }, 15_000);
   }
@@ -181,10 +185,17 @@ export class DestinationPicker {
     setEnabled(this.confirm, !this.workarea.inert && this.value !== null);
   }
 
-  async refresh() {
+  async refresh(automatic = false) {
     const request = ++this.request;
+    this.loading = true;
     const result = await loadFolders().catch((error) => ({ error }));
     if (this.closed || request !== this.request) {
+      return;
+    }
+    this.loading = false;
+    this.unavailable = result.error instanceof UnavailableError;
+    // Keep the last valid list while the daemon is busy.
+    if (this.unavailable && this.config && !this.failed) {
       return;
     }
     // Each folder carries its position, so deepEqual also detects reordering.
@@ -193,8 +204,9 @@ export class DestinationPicker {
     }
     const restoreFocus =
       this.focusWhenReady ||
-      this.failed ||
-      this.field.contains(document.activeElement);
+      (this.failed && !automatic) ||
+      this.field.contains(document.activeElement) ||
+      this.status.contains(document.activeElement);
     const { error } = result;
     this.failed = Boolean(error);
     if (this.failed) {

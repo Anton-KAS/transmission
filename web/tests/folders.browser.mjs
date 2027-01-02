@@ -58,6 +58,9 @@ async function fixture(t, root = '../build/web-folders', topics = false) {
     const { pathname } = new URL(request.url());
     if (pathname === '/web/download-folders.json') {
       ++state.reads;
+      if (state.unavailable) {
+        return state.unavailable(route);
+      }
       return route.fulfill(
         state.settings ? { json: state.settings } : { status: 404 },
       );
@@ -233,6 +236,59 @@ test('failed refresh blocks submission and retry rechecks the selection', async 
     Buffer.from(state.calls[0].params.metainfo, 'base64').toString(),
     'data',
   );
+});
+
+test('a busy daemon keeps the last valid list and the selection', async (t) => {
+  const { button, choose, confirm, open, page, state } = await fixture(t);
+  await open();
+  await choose();
+  await page.locator('input[type=url]').fill(link);
+  for (const unavailable of [
+    (route) => route.abort('timedout'),
+    (route) => route.fulfill({ status: 504 }),
+  ]) {
+    state.unavailable = unavailable;
+    const { reads } = state;
+    await page.clock.fastForward(15_100);
+    await page.waitForTimeout(100);
+    assert.equal(state.reads, reads + 1);
+    assert.ok(await button.isVisible());
+    assert.ok(await confirm.isEnabled());
+  }
+  await confirm.click();
+  await button.waitFor({ state: 'detached' });
+  assert.equal(state.calls.length, 1);
+  assert.equal(state.calls[0].params.download_dir, path);
+});
+
+test('the first load retries by itself without moving focus', async (t) => {
+  const { button, confirm, open, page, state } = await fixture(t);
+  state.unavailable = (route) => route.abort('timedout');
+  await open();
+  await page.locator('.destination-retry').waitFor();
+  assert.ok(await confirm.isDisabled());
+  const input = page.locator('input[type=url]');
+  await input.fill(link);
+  state.unavailable = null;
+  await page.clock.fastForward(15_100);
+  await button.waitFor();
+  assert.ok(await input.evaluate((element) => element.matches(':focus')));
+  assert.ok(await confirm.isDisabled());
+});
+
+test('polling waits for a slow response instead of discarding it', async (t) => {
+  const { button, open, page, state } = await fixture(t);
+  const slow = Promise.withResolvers();
+  state.unavailable = (route) => slow.resolve(route);
+  await open();
+  const route = await slow.promise;
+  const { reads } = state;
+  await page.clock.fastForward(15_100);
+  await page.waitForTimeout(100);
+  assert.equal(state.reads, reads);
+  state.unavailable = null;
+  await route.fulfill({ json: config });
+  await button.waitFor();
 });
 
 test('an unreadable batch returns focus to the file picker without submitting', async (t) => {
