@@ -775,7 +775,9 @@ bool follows_topic(tr_torrent const& tor)
     case TR_KEY_source:
     case TR_KEY_start_date:
     case TR_KEY_status:
+    case TR_KEY_topic_status:
     case TR_KEY_topic_updates:
+    case TR_KEY_topic_verified:
     case TR_KEY_torrent_file:
     case TR_KEY_total_size:
     case TR_KEY_tracker_list:
@@ -939,8 +941,37 @@ bool follows_topic(tr_torrent const& tor)
         return st.startDate;
     case TR_KEY_status:
         return st.activity;
+    case TR_KEY_topic_status:
+        {
+            if (!follows_topic(tor))
+            {
+                return ""sv;
+            }
+            // Display only. Never use the worker snapshot as authorization.
+            auto const path = tr_pathbuf{ tor.session->configDir(), "/topic-status/"sv, tor.info_hash_string().sv() };
+            auto const record = libtransmission::read_topic_file(path.sv(), 512);
+            auto rest = std::string_view{ record };
+            auto const expires = tr_strv_sep(&rest, '\n');
+            auto const label = tr_strv_sep(&rest, '\n');
+            if (tr_num_parse<int64_t>(expires).value_or(0) > tr_time() && libtransmission::is_topic_label(label) &&
+                std::any_of(
+                    tor.labels().begin(),
+                    tor.labels().end(),
+                    [label](auto const& item) { return item.sv() == label; }) &&
+                (rest == "confirmed"sv || rest == "waiting"sv || rest == "held"sv))
+            {
+                return std::string{ rest };
+            }
+            return "unknown"sv;
+        }
     case TR_KEY_topic_updates:
         return follows_topic(tor);
+    case TR_KEY_topic_verified:
+        return std::any_of(
+            tor.labels().begin(),
+            tor.labels().end(),
+            [&tor](auto const& label)
+            { return label.sv() == tor.verified_topic() && libtransmission::is_topic_label(label.sv()); });
     case TR_KEY_torrent_file:
         return tor.torrent_file();
     case TR_KEY_total_size:
@@ -1973,8 +2004,12 @@ bool add_topic(
         tr_rpc_idle_done(data, Error::INVALID_PARAMS, message);
         return true;
     };
+    auto const config = libtransmission::read_topic_file(
+        tr_pathbuf{ session->configDir(), "/topic-worker.json"sv }.sv(),
+        65536U);
     auto const from_file = installed != nullptr || !encoded.empty();
-    if (!enabled || filename.empty() != from_file || encoded.size() > 8U * 1024U * 1024U)
+    auto const manual = installed != nullptr && !filename.empty();
+    if (!enabled || (!manual && filename.empty() != from_file) || encoded.size() > 8U * 1024U * 1024U)
     {
         return fail("Expected one configured topic URL or torrent file"sv);
     }
@@ -1989,15 +2024,35 @@ bool add_topic(
         {
             return fail("Invalid topic torrent"sv);
         }
+        if (installed != nullptr)
+        {
+            // The worker publishes short-lived hints for installed hashes only.
+            // These select a topic but never authorize a transfer by themselves.
+            auto const path = tr_pathbuf{ session->configDir(), "/topic-links/"sv, installed->info_hash_string().sv() };
+            auto const record = libtransmission::read_topic_file(path.sv(), 8192);
+            auto url = std::string_view{ record };
+            auto const generation = tr_strv_sep(&url, '\n');
+            auto const expires = tr_strv_sep(&url, '\n');
+            if (generation == tr_sha1_to_string(tr_sha1::digest(config)).sv() &&
+                tr_num_parse<int64_t>(expires).value_or(0) > tr_time())
+            {
+                hints.emplace_back(url);
+            }
+            if (manual)
+            {
+                if (match.status != "matched"sv)
+                {
+                    return fail("Enter a configured topic URL"sv);
+                }
+                hints.emplace_back(filename);
+            }
+        }
         match = rules.match(hints);
     }
     if (match.status != "matched"sv)
     {
-        return fail("No unique configured topic found"sv);
+        return fail(match.status == "ambiguous"sv ? "Conflicting topic references"sv : "No unique configured topic found"sv);
     }
-    auto const config = libtransmission::read_topic_file(
-        tr_pathbuf{ session->configDir(), "/topic-worker.json"sv }.sv(),
-        65536U);
     auto const parsed = tr_variant_serde::json().parse(config);
     auto const* root = parsed ? parsed->get_if<tr_variant::Map>() : nullptr;
     auto const provider = tr_quark_new(match.provider);
@@ -2026,9 +2081,13 @@ bool add_topic(
     auto const* feeds = root ? root->find_if<tr_variant::Map>(tr_quark_new("atom"sv)) : nullptr;
     auto const* feed = feeds && magnet ? feeds->find_if<tr_variant::Map>(provider) : nullptr;
     auto const use_worker = order ? magnet || https : feeds && feeds->contains(provider);
+    if (manual && feed == nullptr)
+    {
+        return fail("Manual linking requires an Atom provider with magnet discovery"sv);
+    }
     // With multiple sources the worker owns source selection and hash binding.
     auto bytes = std::string{};
-    if (inbox && (!subscribe || !use_worker || (!order && from_file)))
+    if (!manual && inbox && (!subscribe || !use_worker || (!order && from_file)))
     {
         auto const path = tr_pathbuf{ session->configDir(), "/topic-inbox/"sv, match.provider, '/', match.topic, ".torrent"sv };
         bytes = libtransmission::read_topic_file(path.sv(), 6U * 1024U * 1024U);
@@ -2103,7 +2162,10 @@ bool add_topic(
         return fail("No trusted torrent available for this topic yet"sv);
     }
     auto const actual = rules.match(hints);
-    if (actual.provider != match.provider || actual.topic != match.topic)
+    // Only the installed file may lack a URL. An independent inbox file
+    // must still identify the same provider and topic.
+    auto const external = installed != nullptr && pending && actual.status == "unrecognized"sv;
+    if (!external && (actual.provider != match.provider || actual.topic != match.topic))
     {
         return fail("Trusted topic does not match"sv);
     }
@@ -2137,7 +2199,9 @@ bool add_topic(
             return fail("Select the managed download directory for topic updates"sv);
         }
         auto const verified = fmt::format("topic/{}/{}/{}", match.provider, match.topic, candidate.info_hash_string().sv());
-        if (existing != nullptr && existing->verified_topic() == verified)
+        // Supplying a URL explicitly confirms this exact installed hash.
+        // An automatic suggestion still needs independent worker evidence.
+        if (existing != nullptr && (manual || existing->verified_topic() == verified))
         {
             pending = false;
         }
@@ -2333,7 +2397,9 @@ void torrentTopicSet(tr_session* session, tr_variant::Map const& args, tr_rpc_id
     auto const hash = tr_sha1_from_string(args.value_if<std::string_view>(TR_KEY_hash_string).value_or(""sv));
     auto const* enabled = args.find_if<bool>(TR_KEY_topic_updates);
     auto* const tor = hash ? session->torrents().get(*hash) : nullptr;
-    if (args.size() != 2 || enabled == nullptr || tor == nullptr || !topic_updates_enabled(*session))
+    auto const url = args.value_if<std::string_view>(TR_KEY_topic_url);
+    if (args.size() != (url ? 3U : 2U) || enabled == nullptr || tor == nullptr || !topic_updates_enabled(*session) ||
+        (url && (url->empty() || !*enabled || follows_topic(*tor))))
     {
         tr_rpc_idle_done(
             data,
@@ -2370,7 +2436,7 @@ void torrentTopicSet(tr_session* session, tr_variant::Map const& args, tr_rpc_id
         return;
     }
     auto ctor = tr_ctor{ session };
-    add_topic(session, ctor, {}, {}, true, data, tor);
+    add_topic(session, ctor, url.value_or(""sv), {}, true, data, tor);
 }
 
 void add_strings_from_var(std::set<std::string_view>& strings, tr_variant const& var)

@@ -56,6 +56,8 @@ FIELDS = OPTIONS + [
     "wanted",
     "priorities",
     "error",
+    "error_string",
+    "topic_verified",
     "left_until_done",
     "torrent_file",
     "tracker_list",
@@ -533,7 +535,13 @@ def safe_session(rpc, config):
 def active_seed(row):
     return (
         row["status"] == 6
-        and not row["error"]
+        and (
+            not row["error"]
+            or (
+                row["error"] == 2
+                and row.get("error_string") == "Torrent not registered"
+            )
+        )
         and row["left_until_done"] == 0
         and all(row["wanted"])
         and not any(row["priorities"])
@@ -665,6 +673,23 @@ class Sources:
             )
             (self.base / provider).mkdir(parents=True, exist_ok=True)
         self.generation = {}
+        self.history_days = self.settings.get("history_days", 365)
+        require(
+            type(self.history_days) is int and 0 < self.history_days <= 3650,
+            "invalid history_days",
+        )
+        self.dumps = self.settings.get("history_dumps", {})
+        require(
+            isinstance(self.dumps, dict)
+            and all(
+                p in self.feeds and isinstance(path, str) and Path(path).is_absolute()
+                for p, path in self.dumps.items()
+            ),
+            "invalid history_dumps",
+        )
+        self.dump_cache = {}
+        self.matches = {}
+        self.history_complete = True
         for provider, feed in self.feeds.items():
             require(
                 isinstance(feed["feeds"], list)
@@ -696,6 +721,94 @@ class Sources:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS cooldown (source TEXT PRIMARY KEY, attempts INTEGER, due REAL)"
         )
+
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS history (provider TEXT,prefix TEXT,digest TEXT,topic TEXT,seen REAL,"
+            "PRIMARY KEY(provider,prefix,digest,topic))"
+        )
+
+    def dump_matches(self, provider, wanted):
+        path = Path(self.dumps[provider])
+
+        def identity():
+            st = path.lstat()
+            require(stat.S_ISREG(st.st_mode), "expected a regular XML snapshot")
+            return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+        key = identity()
+        previous, covered, hits = self.dump_cache.get(provider, (None, set(), {}))
+        if previous != key:
+            covered, hits = set(), {}
+        missing = wanted - covered
+        if missing:
+            parsed = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(Path(__file__).with_name("topic_dump.py")),
+                    str(path),
+                ],
+                check=False,
+                input=json.dumps(sorted(missing)).encode(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=600,
+                env={},
+            )
+            require(parsed.returncode == 0, "snapshot parse failed")
+            require(identity() == key, "snapshot changed during scan")
+            hits.update(json.loads(parsed.stdout))
+        self.dump_cache[provider] = (
+            key,
+            wanted,
+            {k: v for k, v in hits.items() if k in wanted},
+        )
+        return self.dump_cache[provider][2]
+
+    def index_installed(self, rows):
+        wanted = {r["hash_string"] for r in rows}
+        self.matches = {}
+        self.history_complete = True
+        for provider in self.feeds:
+            prefix = self.prefixes[provider]
+            dump = {}
+            if provider in self.dumps and wanted:
+                try:
+                    dump = self.dump_matches(provider, wanted)
+                except SOURCE_ERRORS:
+                    # Unavailable evidence may have disambiguated another
+                    # provider or conflicted with an otherwise unique match.
+                    logger.warning(
+                        "Automatic linking deferred: unavailable snapshot for %s",
+                        provider,
+                    )
+                    self.history_complete = False
+            for digest in wanted:
+                topics = self.db.execute(
+                    "SELECT topic FROM history WHERE provider=? AND prefix=? AND digest=? LIMIT 2",
+                    (provider, prefix, digest),
+                )
+                ids = {topic for (topic,) in topics}
+                ids.update(dump.get(digest, []))
+                if ids:
+                    self.matches.setdefault(digest, set()).update(
+                        (provider, topic) for topic in ids
+                    )
+        links = self.config / "topic-links"
+        for path in links.glob("*"):
+            if re.fullmatch("[0-9a-f]{40}", path.name) and (
+                not self.history_complete or len(self.matches.get(path.name, ())) != 1
+            ):
+                path.unlink(missing_ok=True)
+        expires = int(time.time()) + 2 * self.settings["poll_seconds"]
+        for digest, matches in self.matches.items():
+            if self.history_complete and len(matches) == 1:
+                ((provider, topic),) = matches
+                url = self.prefixes[provider] + topic
+                publish(
+                    links / digest,
+                    f"{self.monitor.generation}\n{expires}\n{url}".encode(),
+                )
 
     def attempt(self, key, fn):
         old = self.db.execute(
@@ -786,6 +899,23 @@ class Sources:
                     ready.unlink(missing_ok=True)
             self.db.execute("BEGIN")
             try:
+                # Import the previous worker's observations before expiry.
+                self.db.execute(
+                    "INSERT OR REPLACE INTO history SELECT ?,?,digest,topic,MAX(seen) FROM observation "
+                    "WHERE generation=? GROUP BY digest,topic",
+                    (provider, self.prefixes[provider], self.generation[provider]),
+                )
+                self.db.executemany(
+                    "INSERT OR REPLACE INTO history VALUES (?,?,?,?,?)",
+                    (
+                        (provider, self.prefixes[provider], digest, topic, seen)
+                        for _, topic, _, digest, _, seen in entries
+                    ),
+                )
+                self.db.execute(
+                    "DELETE FROM history WHERE seen<=?",
+                    (time.time() - self.history_days * 86400,),
+                )
                 self.db.execute(
                     "DELETE FROM observation WHERE generation=? AND seen<=?",
                     (self.generation[provider], time.time() - feed["max_age_seconds"]),
@@ -831,6 +961,42 @@ class Sources:
         expected, trackers, expires = observation or (None, [], float("inf"))
         current = row["hash_string"] if row else None
         generation = self.generation.get(provider, provider)
+        original = None
+        if current and feed:
+            matches = self.matches.get(current)
+            require(
+                not matches or (provider, topic) in matches,
+                "conflicting topic history",
+            )
+            unique = self.history_complete and matches == {(provider, topic)}
+            if current != expected:
+                installed = encoded(Path(row["torrent_file"]))
+                preview = self.monitor.rpc("torrent_topic_preview", metainfo=installed)
+                if preview["status"] == "unrecognized":
+                    # Never use a label alone as authority for a URL-less torrent.
+                    # Apply this to cache hits and alternate sources too.
+                    require(
+                        observation and (unique or row.get("topic_verified")),
+                        "waiting for a confirmed external binding and a fresh revision",
+                    )
+                    check = self.monitor.rpc(
+                        "torrent_update_preview",
+                        hash_string=current,
+                        metainfo=installed,
+                    )
+                    require(
+                        check["status"] == "unchanged", "installed metadata changed"
+                    )
+                else:
+                    require(
+                        preview.get("provider_id") == provider
+                        and preview.get("topic_id") == topic
+                        and preview.get("hash_string") == current,
+                        "installed topic changed",
+                    )
+                original = base64.b64decode(installed)
+            if unique and observation and expected != current:
+                self.monitor.bind(label, current)
         if current and expected == current:
             self.monitor.bind(label, current)
             return None
@@ -847,11 +1013,6 @@ class Sources:
             return meta
 
         def magnet():
-            original = None
-            if row:
-                installed = encoded(Path(row["torrent_file"]))
-                self.verify(provider, topic, installed, current)
-                original = base64.b64decode(installed)
             return checked(
                 resolve_magnet(
                     self.settings,
@@ -1086,7 +1247,7 @@ class Monitor:
         require(
             row
             and row["hash_string"] == digest
-            and Path(row["download_dir"]).resolve(strict=True) == self.root,
+            and self.root.samefile(row["download_dir"]),
             "unexpected torrent identity or destination",
         )
 
@@ -1286,6 +1447,14 @@ class Monitor:
         )
         self.unique_destination(row, new)
 
+    @staticmethod
+    def overlaps(root, path):
+        # resolve() does not collapse bind mounts. Compare existing ancestors
+        # by filesystem identity, including nested destinations.
+        return root.exists() and any(
+            root.samefile(p) for p in (path, *path.parents) if p.exists()
+        )
+
     def unique_destination(self, row, new, *, installed=False):
         for item in self.rpc(
             "torrent_get", fields=["hash_string", "download_dir", "name"]
@@ -1294,12 +1463,15 @@ class Monitor:
                 installed and item["hash_string"] == new
             ):
                 continue
-            other = (Path(item["download_dir"]) / item["name"]).resolve()
+            parent = Path(item["download_dir"]).resolve()
+            other = (parent / item["name"]).resolve()
             current = self.root / row["name"]
             require(
                 new != item["hash_string"]
                 and not other.is_relative_to(current)
-                and not current.is_relative_to(other),
+                and not current.is_relative_to(other)
+                and not self.overlaps(current, other)
+                and not self.overlaps(other, current),
                 "shared destination or duplicate candidate",
             )
 
@@ -1437,7 +1609,7 @@ class Monitor:
             exchange(visible, private)
             job["metadata_digest"] = hashlib.sha256(meta.encode()).hexdigest()
             self.checkpoint("adding", job)
-            self.rpc.add(meta, self.root, new, row["labels"])
+            self.rpc.add(meta, Path(row["download_dir"]), new, row["labels"])
             self.rpc.wait(new, self.settings["timeout_seconds"])
             current = self.verify(new)
             self.commit_candidate(job, current, meta)
@@ -1635,7 +1807,7 @@ class Monitor:
             self.native_owner(job)
             require(inspect(visible, paths(row)) == snapshot, "original changed")
             self.checkpoint("adding", job)
-            self.rpc.add(meta, self.root, new, row["labels"])
+            self.rpc.add(meta, Path(row["download_dir"]), new, row["labels"])
             candidate = self.rpc.wait(new, timeout)
             self.guard(candidate, new)
             layout = paths(candidate)
@@ -1695,15 +1867,35 @@ class Monitor:
                     continue
             self.db.execute("DELETE FROM backups WHERE path=?", (folder,))
 
+    def publish_status(self, digest, label, held):
+        # The label is a stable binding key, not a live status indicator.
+        if not self.bound(label, digest):
+            status = "waiting"
+        else:
+            status = "held" if held else "confirmed"
+        expires = int(time.time()) + 2 * self.settings["poll_seconds"]
+        try:
+            publish(
+                self.config / "topic-status" / digest,
+                f"{expires}\n{label}\n{status}".encode(),
+            )
+        except OSError:
+            logger.warning("Cannot publish subscription status for %s", label)
+
     def poll(self):
         safe_session(self.rpc, self.config)
         self.recover()
         self.expire_backups()
         self.sources.refresh()
         self.sources.requests()
-        for row in self.rpc("torrent_get", fields=["labels", "hash_string"])[
-            "torrents"
-        ]:
+        rows = self.rpc("torrent_get", fields=["labels", "hash_string"])["torrents"]
+        self.sources.index_installed(rows)
+        installed = {row["hash_string"] for row in rows if row["labels"]}
+        for path in (self.config / "topic-status").glob("*"):
+            if path.name not in installed and re.fullmatch("[0-9a-f]{40}", path.name):
+                with contextlib.suppress(OSError):
+                    path.unlink()
+        for row in rows:
             labels = [
                 x
                 for x in row["labels"]
@@ -1718,7 +1910,9 @@ class Monitor:
                 current = self.rpc.get(row["hash_string"])
                 if current and current["labels"] == row["labels"]:
                     self.update(current, labels[0])
+                    self.publish_status(row["hash_string"], labels[0], False)
             except SOURCE_ERRORS as error:
+                self.publish_status(row["hash_string"], labels[0], True)
                 logger.warning(
                     "%s held (%s)",
                     labels[0],

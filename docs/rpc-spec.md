@@ -656,10 +656,20 @@ newly subscribed by hash returns `hash_string`. Remove its reserved
 `topic/...` label to unsubscribe. For a one-time URL add the Web UI sends
 `topic_updates: false` on `torrent_add`, which allows resolving configured
 topic URLs from the inbox if enabled. Omit the field for normal URL semantics.
-For an installed torrent, call `torrent_topic_set` with exactly two arguments,
+For an installed torrent, call `torrent_topic_set` with two required arguments,
 `hash_string` (the installed info hash) and `topic_updates` (boolean).
-Enabling uses the saved metainfo and the managed directory. Disabling works
-even if the inbox entry is missing. Both actions are idempotent and preserve
+Enabling checks the saved metainfo, any short-lived worker hint for this
+installed hash, and the managed directory by filesystem identity. To explicitly
+confirm a pairing, supply an optional third argument `topic_url` when enabling
+an unsubscribed torrent. This must match a configured Atom provider with
+magnet enabled and cannot contradict a recognized hint. The URL is parsed
+locally. Do not send it automatically on behalf of the user. An automatic
+hint alone cannot authorize replacement. The read-only torrent field
+`topic_verified` is true if the daemon has a saved proof matching a current
+subscription label. The worker also maintains separate observation evidence.
+
+Disabling works even if the inbox entry is missing. Both two-argument
+actions are idempotent and preserve
 other labels and the current run state. The result contains `hash_string`,
 `labels` and `topic_updates`. A new binding awaiting a trusted observation of
 the installed hash also returns `status: "pending"`. The boolean field

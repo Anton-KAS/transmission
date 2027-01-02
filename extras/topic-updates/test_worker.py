@@ -48,7 +48,11 @@ class Seed(http.server.BaseHTTPRequestHandler):
             if self.path.startswith("/season/"):
                 self.server.proxied = True
         if self.path.startswith("/announce"):
-            data = encode({"interval": 600, "peers": b""})
+            data = encode(
+                {"failure reason": "Torrent not registered"}
+                if getattr(self.server, "unregistered", False)
+                else {"interval": 600, "peers": b""}
+            )
             self.send_response(200)
         elif self.path.startswith("/season/"):
             if gate := getattr(self.server, "gate", None):
@@ -560,10 +564,11 @@ class TestWorker(unittest.TestCase):
             self.sources.observation("alpha", "42")[2], time.time() + 3400
         )
         self.monitor.db.execute("UPDATE observation SET seen=0")
-        row = {"hash_string": "a" * 40}
+        row = self.add_existing()
+        self.publish(NEW)
         with self.assertRaisesRegex(worker.Hold, "fresh Atom revision"):
             self.sources.resolve("alpha", "42", row, "topic/alpha/42/pending")
-        row["hash_string"] = self.digest
+        self.inbox.write_bytes(self.raw)
         self.assertIsNone(
             self.sources.resolve("alpha", "42", row, "topic/alpha/42/pending")
         )
@@ -771,6 +776,166 @@ class TestWorker(unittest.TestCase):
         self.monitor = worker.Monitor(self.config)
         self.rpc = self.monitor.rpc
 
+    def binding_setup(self, *, dump=None, alias=False):
+        self.publish(OLD, url="", private=False)
+        self.add_existing()
+        self.settings["source_order"] = {"alpha": ["magnet"]}
+        self.settings["update_mode"] = "native"
+        if dump:
+            self.settings["history_dumps"] = {"alpha": str(dump)}
+        if alias:
+            self.settings["download_dir"] = str(
+                Path(os.environ["TR_TEST_ALIAS"]) / self.dest.name
+            )
+        self.publish(NEW, private=False)
+        self.enable_feed()
+        self.rows = [{"hash_string": self.old}]
+        self.label = "topic/alpha/42/pending"
+
+    def link(self, url):
+        return self.rpc(
+            "torrent_topic_set", hash_string=self.old, topic_updates=True, topic_url=url
+        )
+
+    def finish_binding(self, unregistered=False):
+        self.server.unregistered = unregistered
+        self.rpc("torrent_start", ids=[self.old])
+        for _ in range(60):
+            row = self.rpc.get(self.old)
+            if row["status"] == 6 and (not unregistered or row["error"] == 2):
+                break
+            time.sleep(0.1)
+        if unregistered:
+            self.assertEqual(row["error"], 2)
+            self.assertEqual(row["error_string"], "Torrent not registered")
+            self.assertFalse(worker.active_seed(dict(row, error=3)))
+            self.assertFalse(
+                worker.active_seed(dict(row, error_string="access denied"))
+            )
+        self.server.unregistered = False
+        with (
+            patch.object(worker, "resolve_magnet", return_value=self.meta) as magnet,
+            patch.object(self.sources, "refresh"),
+            patch.object(worker, "fetch_topic", side_effect=AssertionError),
+        ):
+            self.monitor.poll()
+            magnet.assert_called_once()
+        self.assertIsNone(self.rpc.get(self.old))
+        self.assertEqual(self.server.sent, 32768)
+        self.assertEqual({x.name: x.read_bytes() for x in self.live.iterdir()}, NEW)
+        self.assertEqual(Path(self.rpc.get(self.digest)["download_dir"]), self.dest)
+
+    def test_binding_history(self):
+        self.binding_setup()
+        self.index(self.old, age=60)
+        self.monitor.db.execute("DELETE FROM observation")
+        self.enable_feed()
+        self.index(self.digest)
+        self.sources.index_installed(self.rows)
+        self.assertIn(self.label, self.toggle(True)["labels"])
+        self.finish_binding(unregistered=True)
+
+    @unittest.skipUnless(os.getenv("TR_TEST_ALIAS"), "needs two bind mounts")
+    def test_binding_bind_mount(self):
+        self.binding_setup(alias=True)
+        self.assertNotEqual(self.monitor.root, self.dest)
+        self.assertTrue(self.monitor.root.samefile(self.dest))
+        self.index(self.old, age=60)
+        self.index(self.digest)
+        self.sources.index_installed(self.rows)
+        self.toggle(True)
+        self.finish_binding(unregistered=True)
+
+    def test_binding_manual(self):
+        self.binding_setup()
+        self.index(self.digest)
+        self.sources.index_installed(self.rows)
+        with self.assertRaises(worker.Hold):
+            self.toggle(True)
+        for url in ["", "http://localhost", URL + "#wrong", URL + "&other=3"]:
+            with self.assertRaises(worker.Hold):
+                self.link(url)
+        self.assertIn("topic/alpha/42/" + self.old, self.link(URL)["labels"])
+        self.stop()
+        self.start()
+        self.sources = self.monitor.sources
+        self.finish_binding()
+
+    def test_binding_unverified_label(self):
+        self.binding_setup()
+        self.index(self.digest)
+        row = self.rpc.get(self.old)
+        self.assertFalse(row["topic_verified"])
+        with self.assertRaisesRegex(worker.Hold, "confirmed external binding"):
+            self.sources.resolve("alpha", "42", row, "topic/alpha/42/" + self.old)
+        self.link(URL)
+        self.assertTrue(self.rpc.get(self.old)["topic_verified"])
+        self.toggle(False)
+        self.assertFalse(self.rpc.get(self.old)["topic_verified"])
+
+    def test_binding_expiration(self):
+        self.binding_setup()
+        self.index(self.old)
+        self.sources.index_installed(self.rows)
+        link = self.config / "topic-links" / self.old
+        generation, _, url = link.read_text().splitlines()
+        for header in (f"{generation}\n0", f"wrong\n{int(time.time()) + 600}"):
+            link.write_text(f"{header}\n{url}")
+            with self.assertRaises(worker.Hold):
+                self.toggle(True)
+        self.monitor.db.execute("UPDATE history SET seen=0")
+        self.monitor.db.execute("DELETE FROM observation")
+        self.index(self.digest)
+        self.sources.index_installed(self.rows)
+        self.assertFalse(link.exists())
+
+    def test_binding_snapshot(self):
+        dump = self.config / "history.xml"
+        self.binding_setup(dump=dump)
+        dump.write_text(
+            f'<root><torrent id="42"><torrent hash="{self.digest}"/><old hash="{self.old.upper()}"/></torrent></root>'
+        )
+        self.sources.index_installed(self.rows)
+        self.assertIn(self.label, self.toggle(True)["labels"])
+        with self.assertRaises(worker.Hold):
+            self.sources.resolve("alpha", "42", self.rpc.get(self.old), self.label)
+        self.index(self.digest)
+        self.finish_binding()
+
+    def test_binding_no_guess(self):
+        dump = self.config / "history.xml"
+        self.binding_setup(dump=dump)
+        dump.write_text("<root/>")
+        self.index(self.old)
+        self.sources.index_installed(self.rows)
+        with self.assertRaises(worker.Hold):
+            self.link(URL + "1")
+        dump.write_text(
+            f'<root><torrent id="43"><old hash="{self.old}"/></torrent></root>'
+        )
+        self.sources.index_installed(self.rows)
+        with self.assertRaises(worker.Hold):
+            self.toggle(True)
+        dump.unlink()
+        self.sources.index_installed(self.rows)
+        with self.assertRaises(worker.Hold):
+            self.toggle(True)
+        with self.assertRaisesRegex(worker.Hold, "conflicting topic history"):
+            self.sources.resolve(
+                "alpha", "43", self.rpc.get(self.old), "topic/alpha/43/pending"
+            )
+        self.monitor.db.execute("DELETE FROM history")
+        for raw in [
+            f'<root><torrent id="42"><old hash="{self.old}"/><del/></torrent></root>',
+            "<broken>",
+            f'<!DOCTYPE root><root><torrent id="42"><old hash="{self.old}"/></torrent></root>',
+        ]:
+            dump.write_text(raw)
+            self.sources.index_installed(self.rows)
+            with self.assertRaises(worker.Hold):
+                self.toggle(True)
+        self.assertEqual(self.server.sent, 0)
+
     def test_native_existing(self):
         self.native()
         self.add_existing()
@@ -951,17 +1116,35 @@ class TestWorker(unittest.TestCase):
         )["torrent_added"]["hash_string"]
         row = self.rpc.wait(self.old, 10)
         self.assertTrue(row["labels"][0].endswith("/pending"))
+
+        def status():
+            return self.rpc("torrent_get", fields=["topic_status"])["torrents"][0][
+                "topic_status"
+            ]
+
+        self.assertEqual(status(), "unknown")
         self.publish(NEW)
         self.monitor.poll()
         self.assertIsNone(
             self.monitor.db.execute("SELECT digest FROM binding").fetchone()
         )
+        self.assertEqual(status(), "waiting")
         self.publish(OLD)
         self.monitor.poll()
         self.assertEqual(
             self.monitor.db.execute("SELECT digest FROM binding").fetchone(),
             (self.old,),
         )
+
+        self.assertEqual(status(), "confirmed")
+        self.assertEqual(self.rpc.get(self.old)["labels"], row["labels"])
+        self.monitor.publish_status(self.old, row["labels"][0], True)
+        self.assertEqual(status(), "held")
+        path = self.config / "topic-status" / self.old
+        path.write_text(path.read_text().replace("/42/", "/43/"))
+        self.assertEqual(status(), "unknown")
+        path.write_text("1\n" + row["labels"][0] + "\nconfirmed")
+        self.assertEqual(status(), "unknown")
 
     def test_wrong_destination(self):
         with self.assertRaises(worker.Hold):

@@ -9,6 +9,12 @@ import { deepEqual } from './utils.js';
 
 ///
 
+const topicStates = new Map([
+  ['confirmed', 'Subscription confirmed'],
+  ['waiting', 'Awaiting confirmation'],
+  ['held', '⚠️ Update deferred'],
+]);
+
 export class Torrent extends EventTarget {
   constructor(data) {
     super();
@@ -170,6 +176,20 @@ export class Torrent extends EventTarget {
   }
   getLabels() {
     return this.fields.labels.toSorted();
+  }
+  getDisplayLabels() {
+    return this.getLabels().map((label) => {
+      const match =
+        /^topic\/([\w-]{1,64})\/([1-9]\d{0,18})\/(?:pending|[a-f0-9]{40})$/.exec(
+          label,
+        );
+      if (!match || !(this.fields.topic_status || this.fields.topic_updates)) {
+        return label;
+      }
+      const state =
+        topicStates.get(this.fields.topic_status) ?? 'Awaiting monitor check';
+      return `${match[1]}/${match[2]} · ${state}`;
+    });
   }
   getLastActivity() {
     return this.fields.activity_date;

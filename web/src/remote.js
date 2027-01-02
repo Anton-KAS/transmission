@@ -150,13 +150,17 @@ export class Remote {
     this.sendRequest(o, callback, context);
   }
 
-  setTopicUpdates(hash, enabled, callback) {
+  setTopicUpdates(hash, enabled, callback, topicUrl = '') {
+    const params = { hash_string: hash, topic_updates: enabled };
+    if (topicUrl) {
+      params.topic_url = topicUrl;
+    }
     return this.sendRequest(
       {
         id: 'webui',
         jsonrpc: RPC._JsonRpcVersion,
         method: 'torrent_topic_set',
-        params: { hash_string: hash, topic_updates: enabled },
+        params,
       },
       callback,
     );

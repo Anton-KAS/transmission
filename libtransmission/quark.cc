@@ -638,6 +638,7 @@ auto constexpr MyStatic = std::array<std::string_view, TR_N_KEYS>{
     "topic_id"sv, // topic discovery
     "topic_metadata_only"sv, // topic updates
     "topic_prefix"sv, // topic discovery
+    "topic_status"sv, // topic updates
     "topic_updates"sv, // topic updates
     "topic_url"sv, // topic discovery
     "topic_verified"sv, // .resume

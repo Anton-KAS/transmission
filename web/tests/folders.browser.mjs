@@ -95,7 +95,14 @@ async function fixture(t, root = '../build/web-folders', topics = false) {
         state.calls.push({ method, params });
         if (state.rejectTopic) {
           return route.fulfill({
-            json: { error: { message: 'No topic found' } },
+            json: {
+              error: {
+                message:
+                  state.rejectTopic === true
+                    ? 'No topic found'
+                    : state.rejectTopic,
+              },
+            },
           });
         }
         const labels = params.topic_updates ? [`topic/alpha/42/${hash}`] : [];
@@ -516,18 +523,18 @@ test('inspector toggles one saved torrent and restores its state on failure', as
   await checkbox.check();
   await page
     .locator('.inspector-info-page')
-    .getByText(`topic/alpha/42/${hash}`)
+    .getByText(/alpha\/42 · Awaiting monitor check/)
     .waitFor();
   assert.equal(await checkbox.isChecked(), true);
   await checkbox.uncheck();
   await page
     .locator('.inspector-info-page')
-    .getByText(`topic/alpha/42/${hash}`)
+    .getByText(/alpha\/42 · Awaiting monitor check/)
     .waitFor({ state: 'hidden' });
   assert.equal(await checkbox.isChecked(), false);
   state.rejectTopic = true;
   await checkbox.click();
-  await page.getByText('No topic found').waitFor();
+  await page.getByText('⚠️ No topic found', { exact: true }).waitFor();
   assert.equal(await checkbox.isChecked(), false);
   assert.deepEqual(
     state.calls,
@@ -536,6 +543,31 @@ test('inspector toggles one saved torrent and restores its state on failure', as
       params: { hash_string: hash, topic_updates: enabled },
     })),
   );
+});
+
+test('inspector offers an explicit URL only after a failed automatic lookup', async (t) => {
+  const { page, state } = await fixture(t, '../build/web-folders', true);
+  await page.locator('#torrent-list li').first().click();
+  await page.locator('#toolbar-inspector').click();
+  const checkbox = page.getByLabel('Download updates automatically');
+  const input = page.getByRole('textbox', { name: 'Topic URL' });
+  assert.equal(await input.isVisible(), false);
+  state.rejectTopic = 'No unique configured topic found';
+  await checkbox.click();
+  await page
+    .getByText('⚠️ No matching topic found.', { exact: false })
+    .waitFor();
+  const topic = 'https://forum.example/topics?id=42';
+  await input.fill(topic);
+  state.rejectTopic = false;
+  await page.getByRole('button', { name: 'Link and subscribe' }).click();
+  await input.waitFor({ state: 'hidden' });
+  assert.equal(await checkbox.isChecked(), true);
+  assert.deepEqual(state.calls.at(-1).params, {
+    hash_string: hash,
+    topic_updates: true,
+    topic_url: topic,
+  });
 });
 
 test('inspector hides topic subscriptions on older daemons', async (t) => {
@@ -575,3 +607,25 @@ for (const cancel of [true, false]) {
     }
   });
 }
+
+test('worker status replaces the pending key in rows and inspector', async (t) => {
+  const { page, state } = await fixture(t, '../build/web-folders', true);
+  Object.assign(state.torrent, {
+    labels: ['family', 'topic/alpha/42/pending'],
+    topic_status: 'confirmed',
+    topic_updates: true,
+  });
+  await page.reload();
+  const row = page.locator('#torrent-list li').first();
+  await row.getByText('alpha/42 · Subscription confirmed').waitFor();
+  await row.getByText('family').waitFor();
+  await row.click();
+  await page.locator('#toolbar-inspector').click();
+  const info = page.locator('.inspector-info-page');
+  await info.getByText(/Subscription confirmed/).waitFor();
+  assert.equal(await page.getByText(/topic\/alpha\/42\/pending/).count(), 0);
+  state.torrent.topic_status = 'waiting';
+  await page.clock.fastForward(35_000);
+  await info.getByText(/Awaiting confirmation/).waitFor();
+  await row.getByText(/Awaiting confirmation/).waitFor();
+});
