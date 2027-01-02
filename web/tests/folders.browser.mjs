@@ -130,6 +130,7 @@ async function fixture(t, root = '../build/web-folders', topics = false) {
         if (state.afterConflict) {
           state.settings = state.afterConflict;
           state.afterConflict = null;
+          state.onConflict?.();
           return route.fulfill({
             headers: { 'X-Transmission-Session-Id': 'new' },
             status: 409,
@@ -255,10 +256,35 @@ test('a busy daemon keeps the last valid list and the selection', async (t) => {
     assert.ok(await button.isVisible());
     assert.ok(await confirm.isEnabled());
   }
+  // The final check must succeed, so a busy daemon cannot hide a revoked path.
+  await confirm.click();
+  await page
+    .locator('.destination-status', { hasText: 'not responding' })
+    .waitFor();
+  assert.equal(state.calls.length, 0);
+  assert.ok(await confirm.isEnabled());
+  state.unavailable = null;
   await confirm.click();
   await button.waitFor({ state: 'detached' });
   assert.equal(state.calls.length, 1);
   assert.equal(state.calls[0].params.download_dir, path);
+});
+
+test('a busy daemon after a session change never reuses the old list', async (t) => {
+  const { choose, confirm, open, page, state } = await fixture(t);
+  await open();
+  await choose();
+  await page.locator('input[type=url]').fill(link);
+  state.afterConflict = config;
+  state.onConflict = () => {
+    state.unavailable = (route) => route.fulfill({ status: 504 });
+  };
+  await confirm.click();
+  await page
+    .locator('.destination-status', { hasText: 'not responding' })
+    .waitFor();
+  assert.equal(state.calls.length, 1);
+  assert.ok(await confirm.isEnabled());
 });
 
 test('the first load retries by itself without moving focus', async (t) => {
@@ -278,17 +304,20 @@ test('the first load retries by itself without moving focus', async (t) => {
 
 test('polling waits for a slow response instead of discarding it', async (t) => {
   const { button, open, page, state } = await fixture(t);
+  await open();
+  await button.waitFor();
   const slow = Promise.withResolvers();
   state.unavailable = (route) => slow.resolve(route);
-  await open();
+  await page.clock.fastForward(15_100);
   const route = await slow.promise;
   const { reads } = state;
   await page.clock.fastForward(15_100);
   await page.waitForTimeout(100);
   assert.equal(state.reads, reads);
   state.unavailable = null;
-  await route.fulfill({ json: config });
-  await button.waitFor();
+  await route.fulfill({ json: { ...config, folders: folders.slice(0, 1) } });
+  await button.click();
+  assert.equal(await page.locator('.destination-option').count(), 1);
 });
 
 test('an unreadable batch returns focus to the file picker without submitting', async (t) => {

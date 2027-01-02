@@ -242,6 +242,7 @@ export class DestinationPicker {
     if (this.workarea.inert || path === null) {
       return false;
     }
+    this.status.textContent = '';
     this.workarea.inert = true;
     this.update();
     try {
@@ -251,6 +252,12 @@ export class DestinationPicker {
       }
       for (let attempt = 0; attempt < 2; ++attempt) {
         if (this.closed || this.value !== path) {
+          return false;
+        }
+        // Keep the selection, but never submit against an unconfirmed list.
+        if (useDownloadFolders && this.unavailable) {
+          this.status.textContent =
+            'Transmission is not responding. Please try again.';
           return false;
         }
         const requests = batch.map((item) => send(item, path));
@@ -272,7 +279,7 @@ export class DestinationPicker {
         batch = pending;
         await this.refresh();
       }
-      if (!this.closed && this.value === path) {
+      if (!this.closed && !this.unavailable && this.value === path) {
         this.status.textContent = 'Session changed again. Please try again.';
       }
       return false;

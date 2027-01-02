@@ -86,7 +86,8 @@ In `path` mode, numbers distinguish shortened paths that look alike.
 With `restricted` enabled, choose a folder each time you add or move
 torrents. Dropped files and links share one selection. An empty restricted
 list or an invalid or unavailable file blocks both operations until a
-successful retry. Retry preserves manual input and restores a selected
+successful retry. If the daemon stops responding, the dialog keeps the last
+list and selection, but rechecks the file before submission. Retry preserves manual input and restores a selected
 folder only if the configuration still allows it. Set `restricted` to
 `false` to allow manual paths.
 This is a Web UI preference. Other RPC clients can still use arbitrary paths.
