@@ -55,15 +55,31 @@ export function parseFolders(data) {
   return { display: data.display, folders, restricted: data.restricted };
 }
 
+// The daemon did not answer, so the configuration itself may still be valid.
+export class UnavailableError extends Error {}
+
 export async function loadFolders() {
-  const response = await fetch('./download-folders.json', {
-    cache: 'no-store',
-    signal: AbortSignal.timeout(10_000),
-  });
+  let response = null;
+  let text = '';
+  try {
+    // Slow disks can block the daemon for more than 20 seconds.
+    response = await fetch('./download-folders.json', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(30_000),
+    });
+    text = await response.text();
+  } catch (error) {
+    throw new UnavailableError('Transmission is not responding.', {
+      cause: error,
+    });
+  }
+  if (response.status >= 500) {
+    throw new UnavailableError('Transmission is not responding.');
+  }
   if (!response.ok) {
     throw new Error('Could not load download-folders.json.');
   }
-  return parseFolders(await response.json());
+  return parseFolders(JSON.parse(text));
 }
 
 // Only abbreviate the rendered copy. Keep the final directory whenever possible.
